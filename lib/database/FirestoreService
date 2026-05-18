@@ -1,0 +1,14 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+
+Future<void> insertFlight(Map<String, dynamic> flight) async {
+  // 1. Get the currently logged-in pilot
+  final String userId = FirebaseAuth.instance.currentUser!.uid;
+  
+  // 2. Save it directly to their secure cloud folder
+  await FirebaseFirestore.instance
+      .collection('users')
+      .doc(userId)
+      .collection('flights')
+      .add(flight);
+}

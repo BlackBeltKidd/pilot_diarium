@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1039981056104",
+    "project_id": "pilot-diarium",
+    "storage_bucket": "pilot-diarium.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1039981056104:android:bc6bb5650f96c9d0a76bdd",
+        "android_client_info": {
+          "package_name": "com.example.pilot_logbook"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDQnqh-Tu8sewPLqOI5HsemA26-iZRMpow"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
