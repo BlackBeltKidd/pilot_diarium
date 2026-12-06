@@ -56,4 +56,4 @@ Want to contribute to Pilot's Diarium? This project is built using Flutter.
 ### Installation
 1. Clone the repository:
    ```bash
-   git clone [https://github.com/BlackBeltKidd/pilot_diarium.git](https://github.com/yourusername/pilot_diarium.git)
+   git clone [https://github.com/BlackBeltKidd/pilot_diarium.git]
