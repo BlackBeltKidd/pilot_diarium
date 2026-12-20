@@ -1,14 +1,14 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intl/intl.dart';
+import 'package:table_calendar/table_calendar.dart';
+import '../database/database_helper.dart';
+import '../main.dart';
 import 'settings_screen.dart';
 import 'add_flight_screen.dart';
-import '../database/database_helper.dart';
 import 'flight_detail_screen.dart';
-import 'package:table_calendar/table_calendar.dart';
 import 'aircraft_hangar_screen.dart';
 import 'dashboard_screen.dart';
-import '../main.dart';
 
 class FlightListScreen extends StatefulWidget {
   const FlightListScreen({super.key});
@@ -32,9 +32,15 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
   @override
   void dispose() {
+    _searchController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
+
+  double _asDouble(dynamic val) =>
+      double.tryParse(val?.toString() ?? '0') ?? 0.0;
+
+  int _asInt(dynamic val) => int.tryParse(val?.toString() ?? '0') ?? 0;
 
   // ==========================================
   // SMART COMPLIANCE LOGIC & LOADERS
@@ -42,6 +48,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
   Future<void> _loadLegalData() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       medicalExpStr = prefs.getString('medical_exp') ?? '';
       bfrExpStr = prefs.getString('bfr_exp') ?? '';
@@ -49,7 +56,10 @@ class _FlightListScreenState extends State<FlightListScreen> {
   }
 
   DateTime calculateMedicalExpiration(
-      DateTime examDate, int medicalClass, bool isOver40) {
+    DateTime examDate,
+    int medicalClass,
+    bool isOver40,
+  ) {
     int monthsToAdd = 0;
     if (medicalClass == 1) {
       monthsToAdd = isOver40 ? 6 : 12;
@@ -79,16 +89,21 @@ class _FlightListScreenState extends State<FlightListScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text("When was your FAA Medical Exam?",
-                    style: TextStyle(color: Colors.grey, fontSize: 12)),
+                const Text(
+                  "When was your FAA Medical Exam?",
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.calendar_today, size: 18),
-                    label: Text(selectedExamDate == null
-                        ? "Select Exam Date"
-                        : DateFormat('MMM dd, yyyy').format(selectedExamDate!)),
+                    label: Text(
+                      selectedExamDate == null
+                          ? "Select Exam Date"
+                          : DateFormat('MMM dd, yyyy')
+                              .format(selectedExamDate!),
+                    ),
                     onPressed: () async {
                       final DateTime? picked = await showDatePicker(
                         context: context,
@@ -105,7 +120,9 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 const SizedBox(height: 16),
                 DropdownButtonFormField<int>(
                   decoration: const InputDecoration(
-                      labelText: 'Medical Class', border: OutlineInputBorder()),
+                    labelText: 'Medical Class',
+                    border: OutlineInputBorder(),
+                  ),
                   initialValue: selectedClass,
                   items: const [
                     DropdownMenuItem(value: 1, child: Text('1st Class')),
@@ -117,8 +134,10 @@ class _FlightListScreenState extends State<FlightListScreen> {
                   },
                 ),
                 const SizedBox(height: 16),
-                const Text("Age at time of exam:",
-                    style: TextStyle(color: Colors.grey, fontSize: 12)),
+                const Text(
+                  "Age at time of exam:",
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
                 const SizedBox(height: 8),
                 SegmentedButton<bool>(
                   segments: const [
@@ -144,14 +163,19 @@ class _FlightListScreenState extends State<FlightListScreen> {
                     ? null
                     : () async {
                         DateTime expirationDate = calculateMedicalExpiration(
-                            selectedExamDate!, selectedClass, isOver40);
+                          selectedExamDate!,
+                          selectedClass,
+                          isOver40,
+                        );
                         String formattedExp =
                             DateFormat('yyyy-MM-dd').format(expirationDate);
 
                         await prefs.setString('medical_exp', formattedExp);
-                        setState(() {
-                          medicalExpStr = formattedExp;
-                        });
+                        if (mounted) {
+                          setState(() {
+                            medicalExpStr = formattedExp;
+                          });
+                        }
 
                         if (context.mounted) Navigator.pop(context);
                       },
@@ -180,16 +204,20 @@ class _FlightListScreenState extends State<FlightListScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text("When did you complete your last Flight Review?",
-                    style: TextStyle(color: Colors.grey, fontSize: 12)),
+                const Text(
+                  "When did you complete your last Flight Review?",
+                  style: TextStyle(color: Colors.grey, fontSize: 12),
+                ),
                 const SizedBox(height: 8),
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     icon: const Icon(Icons.calendar_today, size: 18),
-                    label: Text(selectedBfrDate == null
-                        ? "Select Endorsement Date"
-                        : DateFormat('MMM dd, yyyy').format(selectedBfrDate!)),
+                    label: Text(
+                      selectedBfrDate == null
+                          ? "Select Endorsement Date"
+                          : DateFormat('MMM dd, yyyy').format(selectedBfrDate!),
+                    ),
                     onPressed: () async {
                       final DateTime? picked = await showDatePicker(
                         context: context,
@@ -205,9 +233,9 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                    "The app will automatically calculate 24 calendar months.",
-                    style:
-                        TextStyle(fontSize: 11, fontStyle: FontStyle.italic)),
+                  "The app will automatically calculate 24 calendar months.",
+                  style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic),
+                ),
               ],
             ),
             actions: [
@@ -220,16 +248,19 @@ class _FlightListScreenState extends State<FlightListScreen> {
                     ? null
                     : () async {
                         DateTime expirationDate = DateTime(
-                            selectedBfrDate!.year,
-                            selectedBfrDate!.month + 24 + 1,
-                            0);
+                          selectedBfrDate!.year,
+                          selectedBfrDate!.month + 24 + 1,
+                          0,
+                        );
                         String formattedExp =
                             DateFormat('yyyy-MM-dd').format(expirationDate);
 
                         await prefs.setString('bfr_exp', formattedExp);
-                        setState(() {
-                          bfrExpStr = formattedExp;
-                        });
+                        if (mounted) {
+                          setState(() {
+                            bfrExpStr = formattedExp;
+                          });
+                        }
 
                         if (context.mounted) Navigator.pop(context);
                       },
@@ -252,6 +283,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
   Future<void> _loadLogbookName() async {
     final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     setState(() {
       _logbookName = prefs.getString('logbook_name') ?? "Pilot's Diarium";
     });
@@ -262,8 +294,9 @@ class _FlightListScreenState extends State<FlightListScreen> {
     final flights = await DatabaseHelper.instance.getAllFlightsRaw();
     double hours = 0.0;
     for (var f in flights) {
-      hours += (f['totalTime'] ?? 0.0);
+      hours += _asDouble(f['totalTime']);
     }
+    if (!mounted) return;
     setState(() {
       _allFlights = flights;
       _filteredFlights = flights;
@@ -311,59 +344,64 @@ class _FlightListScreenState extends State<FlightListScreen> {
     DateTime? selectedDay = _selectedSearchDate;
 
     showDialog(
-        context: context,
-        builder: (context) {
-          return StatefulBuilder(builder: (context, setDialogState) {
-            return AlertDialog(
-              contentPadding: const EdgeInsets.all(8),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16)),
-              content: SizedBox(
-                width: double.maxFinite,
-                child: TableCalendar(
-                  firstDay: DateTime(1900),
-                  lastDay: DateTime(2100),
-                  focusedDay: focusedDay,
-                  selectedDayPredicate: (day) => isSameDay(selectedDay, day),
-                  onDaySelected: (selected, focused) {
-                    setDialogState(() {
-                      selectedDay = selected;
-                      focusedDay = focused;
-                    });
-                    Future.delayed(const Duration(milliseconds: 150), () {
-                      if (context.mounted) Navigator.pop(context, selected);
-                    });
-                  },
-                  eventLoader: (day) {
-                    final normalizedDay =
-                        DateTime(day.year, day.month, day.day);
-                    return flightDates.contains(normalizedDay)
-                        ? ['flight']
-                        : [];
-                  },
-                  calendarStyle: const CalendarStyle(
-                    todayDecoration: BoxDecoration(
-                        color: Colors.white24, shape: BoxShape.circle),
-                    selectedDecoration: BoxDecoration(
-                        color: Colors.blueAccent, shape: BoxShape.circle),
-                    markerDecoration: BoxDecoration(
-                        color: Colors.orangeAccent, shape: BoxShape.circle),
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(builder: (context, setDialogState) {
+          return AlertDialog(
+            contentPadding: const EdgeInsets.all(8),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: TableCalendar(
+                firstDay: DateTime(1900),
+                lastDay: DateTime(2100),
+                focusedDay: focusedDay,
+                selectedDayPredicate: (day) => isSameDay(selectedDay, day),
+                onDaySelected: (selected, focused) {
+                  setDialogState(() {
+                    selectedDay = selected;
+                    focusedDay = focused;
+                  });
+                  Future.delayed(const Duration(milliseconds: 150), () {
+                    if (context.mounted) Navigator.pop(context, selected);
+                  });
+                },
+                eventLoader: (day) {
+                  final normalizedDay = DateTime(day.year, day.month, day.day);
+                  return flightDates.contains(normalizedDay) ? ['flight'] : [];
+                },
+                calendarStyle: const CalendarStyle(
+                  todayDecoration: BoxDecoration(
+                    color: Colors.white24,
+                    shape: BoxShape.circle,
                   ),
-                  headerStyle: const HeaderStyle(
-                    formatButtonVisible: false,
-                    titleCentered: true,
+                  selectedDecoration: BoxDecoration(
+                    color: Colors.blueAccent,
+                    shape: BoxShape.circle,
                   ),
+                  markerDecoration: BoxDecoration(
+                    color: Colors.orangeAccent,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                headerStyle: const HeaderStyle(
+                  formatButtonVisible: false,
+                  titleCentered: true,
                 ),
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Cancel'),
-                ),
-              ],
-            );
-          });
-        }).then((result) {
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Cancel'),
+              ),
+            ],
+          );
+        });
+      },
+    ).then((result) {
       if (result != null && result is DateTime) {
         setState(() => _selectedSearchDate = result);
         _runFilter();
@@ -386,8 +424,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 child: Text(
                   _logbookName,
                   style: const TextStyle(fontWeight: FontWeight.bold),
-                  overflow:
-                      TextOverflow.ellipsis, // Adds '...' if it's too long
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               const Icon(Icons.arrow_drop_down, color: Colors.white70),
@@ -400,9 +437,11 @@ class _FlightListScreenState extends State<FlightListScreen> {
             tooltip: 'Pilot Dashboard',
             onPressed: () {
               Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (context) => const DashboardScreen()));
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const DashboardScreen(),
+                ),
+              );
             },
           ),
           IconButton(
@@ -410,9 +449,11 @@ class _FlightListScreenState extends State<FlightListScreen> {
             tooltip: 'The Hangar',
             onPressed: () async {
               await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (context) => const AircraftHangarScreen()));
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const AircraftHangarScreen(),
+                ),
+              );
               _loadFlights();
             },
           ),
@@ -421,9 +462,11 @@ class _FlightListScreenState extends State<FlightListScreen> {
             tooltip: 'Import Data',
             onPressed: () async {
               await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (context) => const DataImportScreen()));
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const DataImportScreen(),
+                ),
+              );
               _loadFlights();
             },
           ),
@@ -432,11 +475,12 @@ class _FlightListScreenState extends State<FlightListScreen> {
             tooltip: 'Settings',
             onPressed: () async {
               await Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                      builder: (context) => const SettingsScreen()));
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const SettingsScreen(),
+                ),
+              );
 
-              // Refresh both of these when returning from Settings!
               _loadLogbookName();
               _loadFlights();
             },
@@ -483,10 +527,12 @@ class _FlightListScreenState extends State<FlightListScreen> {
                               },
                             ),
                           IconButton(
-                            icon: Icon(Icons.calendar_month,
-                                color: _selectedSearchDate != null
-                                    ? Colors.blueAccent
-                                    : Colors.grey),
+                            icon: Icon(
+                              Icons.calendar_month,
+                              color: _selectedSearchDate != null
+                                  ? Colors.blueAccent
+                                  : Colors.grey,
+                            ),
                             onPressed: _openFlightCalendar,
                           ),
                         ],
@@ -497,9 +543,10 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 _allFlights.isEmpty
                     ? const Expanded(
                         child: Center(
-                            child: Text("No flights found. Tap the add icon!")))
+                          child: Text("No flights found. Tap the add icon!"),
+                        ),
+                      )
                     : Expanded(
-                        // THE NEW WRAPPER:
                         child: Scrollbar(
                           controller: _scrollController,
                           interactive: true,
@@ -520,8 +567,12 @@ class _FlightListScreenState extends State<FlightListScreen> {
             ),
       floatingActionButton: FloatingActionButton(
         onPressed: () async {
-          await Navigator.push(context,
-              MaterialPageRoute(builder: (context) => const AddFlightScreen()));
+          await Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (context) => const AddFlightScreen(),
+            ),
+          );
           _loadFlights();
         },
         child: const Icon(Icons.add),
@@ -570,18 +621,21 @@ class _FlightListScreenState extends State<FlightListScreen> {
     int dayLdg90 = 0;
     int nightLdg90 = 0;
     int approaches180 = 0;
+    int holds180 = 0;
 
     for (var f in _allFlights) {
       DateTime date = DateTime.tryParse(f['date'].toString()) ?? DateTime(1900);
       int daysAgo = now.difference(date).inDays;
-      double time = (f['totalTime'] ?? 0.0) * 1.0;
+      if (daysAgo < 0) continue;
+
+      double time = _asDouble(f['totalTime']);
 
       if (daysAgo <= 7) hours7 += time;
       if (daysAgo <= 30) hours30 += time;
       if (daysAgo <= 90) {
         hours90 += time;
-        dayLdg90 += (f['dayLandings'] as int?) ?? 0;
-        nightLdg90 += (f['nightLandings'] as int?) ?? 0;
+        dayLdg90 += _asInt(f['dayLandings']);
+        nightLdg90 += _asInt(f['nightLandings']);
       }
       if (daysAgo <= 180) {
         hours180 += time;
@@ -594,6 +648,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
         if (f['approach3']?.toString().trim().isNotEmpty == true) {
           approaches180++;
         }
+        holds180 += _asInt(f['holds']);
       }
       if (daysAgo <= 365) hours365 += time;
     }
@@ -604,10 +659,15 @@ class _FlightListScreenState extends State<FlightListScreen> {
     int soloDaysLeft = 0;
 
     if (isStudent) {
+      await DatabaseHelper.instance.ensureEndorsementsTableExists();
       final db = await DatabaseHelper.instance.database;
       final result = await db.rawQuery('''
         SELECT date FROM endorsements 
-        WHERE typeTitle LIKE 'A.5%' OR typeTitle LIKE 'A.6%' OR typeTitle LIKE 'A.7%' 
+        WHERE typeTitle LIKE 'A.5%'
+           OR typeTitle LIKE 'A.6%'
+           OR typeTitle LIKE 'A.7%'
+           OR typeTitle LIKE 'Solo flight (%90-day%'
+           OR typeTitle = 'Pre-solo flight training at night'
         ORDER BY date DESC LIMIT 1
       ''');
 
@@ -678,11 +738,17 @@ class _FlightListScreenState extends State<FlightListScreen> {
                               if (showSoloWidget) ...[
                                 const Padding(
                                   padding: EdgeInsets.only(
-                                      left: 16, top: 8, bottom: 8),
-                                  child: Text("Student Solo Privileges",
-                                      style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.blueAccent)),
+                                    left: 16,
+                                    top: 8,
+                                    bottom: 8,
+                                  ),
+                                  child: Text(
+                                    "Student Solo Privileges",
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blueAccent,
+                                    ),
+                                  ),
                                 ),
                                 ListTile(
                                   leading: Icon(
@@ -713,45 +779,71 @@ class _FlightListScreenState extends State<FlightListScreen> {
                               ],
                               const Padding(
                                 padding: EdgeInsets.only(
-                                    left: 16, top: 8, bottom: 8),
-                                child: Text("Certifications & Reviews",
-                                    style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.blueAccent)),
+                                  left: 16,
+                                  top: 8,
+                                  bottom: 8,
+                                ),
+                                child: Text(
+                                  "Certifications & Reviews",
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.blueAccent,
+                                  ),
+                                ),
                               ),
                               _buildExpirationTile(
-                                  "Medical Certificate",
-                                  "Tap to set Exam Date",
-                                  medicalExpStr, () async {
-                                await _showSmartMedicalDialog(); // Wait for popup to close
-                                setDialogState(
-                                    () {}); // Force dashboard to refresh
-                              }),
+                                "Medical Certificate",
+                                "Tap to set Exam Date",
+                                medicalExpStr,
+                                () async {
+                                  await _showSmartMedicalDialog();
+                                  setDialogState(() {});
+                                },
+                              ),
                               _buildExpirationTile(
-                                  "Flight Review",
-                                  "FAR 61.56 (24 Calendar Months)",
-                                  bfrExpStr, () async {
-                                await _showSmartBfrDialog();
-                                setDialogState(() {});
-                              }),
+                                "Flight Review",
+                                "FAR 61.56 (24 Calendar Months)",
+                                bfrExpStr,
+                                () async {
+                                  await _showSmartBfrDialog();
+                                  setDialogState(() {});
+                                },
+                              ),
                               const Divider(),
                               const Padding(
                                 padding: EdgeInsets.only(
-                                    left: 16, top: 8, bottom: 8),
+                                  left: 16,
+                                  top: 8,
+                                  bottom: 8,
+                                ),
                                 child: Text(
-                                    "Recent Flight Experience (FAR 61.57)",
-                                    style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.blueAccent)),
+                                  "Recent Flight Experience (FAR 61.57)",
+                                  style: TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.blueAccent,
+                                  ),
+                                ),
                               ),
-                              _buildCurrencyTile("Passenger (Day)",
-                                  "3 Day Landings in 90 Days", dayLdg90, 3),
+                              _buildCurrencyTile(
+                                "Passenger (Day)",
+                                "3 Day Landings in 90 Days",
+                                dayLdg90,
+                                3,
+                              ),
                               const SizedBox(height: 8),
-                              _buildCurrencyTile("Passenger (Night)",
-                                  "3 Night Landings in 90 Days", nightLdg90, 3),
+                              _buildCurrencyTile(
+                                "Passenger (Night)",
+                                "3 Night Landings in 90 Days",
+                                nightLdg90,
+                                3,
+                              ),
                               const SizedBox(height: 8),
-                              _buildCurrencyTile("IFR Currency",
-                                  "6 Approaches in 6 Months", approaches180, 6),
+                              _buildCurrencyTile(
+                                "IFR Currency",
+                                "6 Approaches in 6 Months (Holds: $holds180)",
+                                approaches180,
+                                6,
+                              ),
                             ],
                           ),
 
@@ -761,37 +853,50 @@ class _FlightListScreenState extends State<FlightListScreen> {
                             itemBuilder: (context, i) {
                               final type = sortedTypes[i].key;
                               final flightsForType = sortedTypes[i].value;
-                              double totalHours = flightsForType.fold(0.0,
-                                  (sum, f) => sum + (f['totalTime'] ?? 0.0));
+                              double totalHours = flightsForType.fold(
+                                0.0,
+                                (sum, f) => sum + _asDouble(f['totalTime']),
+                              );
 
                               return ListTile(
-                                title: Text(type,
-                                    style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16)),
+                                title: Text(
+                                  type,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
                                 subtitle: Text(
-                                    "${flightsForType.length} flights logged"),
+                                  "${flightsForType.length} flights logged",
+                                ),
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Text("${totalHours.toStringAsFixed(1)} hrs",
-                                        style: const TextStyle(
-                                            color: Colors.blueAccent,
-                                            fontWeight: FontWeight.bold)),
-                                    const Icon(Icons.chevron_right,
-                                        color: Colors.grey),
+                                    Text(
+                                      "${totalHours.toStringAsFixed(1)} hrs",
+                                      style: const TextStyle(
+                                        color: Colors.blueAccent,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    const Icon(
+                                      Icons.chevron_right,
+                                      color: Colors.grey,
+                                    ),
                                   ],
                                 ),
                                 onTap: () {
                                   Navigator.pop(context);
                                   Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                              builder: (context) =>
-                                                  AircraftTypeDetailScreen(
-                                                      type: type,
-                                                      flights: flightsForType)))
-                                      .then((_) => _loadFlights());
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) =>
+                                          AircraftTypeDetailScreen(
+                                        type: type,
+                                        flights: flightsForType,
+                                      ),
+                                    ),
+                                  ).then((_) => _loadFlights());
                                 },
                               );
                             },
@@ -805,33 +910,43 @@ class _FlightListScreenState extends State<FlightListScreen> {
                               final flightsForAirport = sortedAirports[i].value;
 
                               return ListTile(
-                                leading: const Icon(Icons.location_on,
-                                    color: Colors.blueGrey),
-                                title: Text(airport,
-                                    style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16)),
+                                leading: const Icon(
+                                  Icons.location_on,
+                                  color: Colors.blueGrey,
+                                ),
+                                title: Text(
+                                  airport,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Text("${flightsForAirport.length} visits",
-                                        style: const TextStyle(
-                                            color: Colors.blueAccent)),
-                                    const Icon(Icons.chevron_right,
-                                        color: Colors.grey),
+                                    Text(
+                                      "${flightsForAirport.length} visits",
+                                      style: const TextStyle(
+                                        color: Colors.blueAccent,
+                                      ),
+                                    ),
+                                    const Icon(
+                                      Icons.chevron_right,
+                                      color: Colors.grey,
+                                    ),
                                   ],
                                 ),
                                 onTap: () {
                                   Navigator.pop(context);
                                   Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                              builder: (context) =>
-                                                  AirportDetailScreen(
-                                                      airport: airport,
-                                                      flights:
-                                                          flightsForAirport)))
-                                      .then((_) => _loadFlights());
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (context) => AirportDetailScreen(
+                                        airport: airport,
+                                        flights: flightsForAirport,
+                                      ),
+                                    ),
+                                  ).then((_) => _loadFlights());
                                 },
                               );
                             },
@@ -845,8 +960,9 @@ class _FlightListScreenState extends State<FlightListScreen> {
             ),
             actions: [
               TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text('Close'))
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Close'),
+              )
             ],
           );
         });
@@ -859,21 +975,30 @@ class _FlightListScreenState extends State<FlightListScreen> {
       enableFeedback: false,
       leading: const Icon(Icons.schedule, color: Colors.blueAccent),
       title: Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-      trailing: Text("${hours.toStringAsFixed(1)} hrs",
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+      trailing: Text(
+        "${hours.toStringAsFixed(1)} hrs",
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      ),
     );
   }
 
   Widget _buildExpirationTile(
-      String title, String subtitle, String dateStr, VoidCallback onTap) {
+    String title,
+    String subtitle,
+    String dateStr,
+    VoidCallback onTap,
+  ) {
     bool isExpired = true;
     String displayDate = "Not Set";
 
     if (dateStr.isNotEmpty) {
-      DateTime expDate = DateFormat('yyyy-MM-dd').parse(dateStr);
-      expDate = DateTime(expDate.year, expDate.month, expDate.day, 23, 59, 59);
-      isExpired = DateTime.now().isAfter(expDate);
-      displayDate = DateFormat('MMM d, yyyy').format(expDate);
+      final parsed = DateTime.tryParse(dateStr);
+      if (parsed != null) {
+        final expDate =
+            DateTime(parsed.year, parsed.month, parsed.day, 23, 59, 59);
+        isExpired = DateTime.now().isAfter(expDate);
+        displayDate = DateFormat('MMM d, yyyy').format(expDate);
+      }
     }
 
     return Card(
@@ -893,7 +1018,9 @@ class _FlightListScreenState extends State<FlightListScreen> {
           size: 32,
         ),
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
-        subtitle: Text(dateStr.isEmpty ? subtitle : "Expires: $displayDate"),
+        subtitle: Text(
+          displayDate == "Not Set" ? subtitle : "Expires: $displayDate",
+        ),
         trailing: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
@@ -915,7 +1042,11 @@ class _FlightListScreenState extends State<FlightListScreen> {
   }
 
   Widget _buildCurrencyTile(
-      String title, String subtitle, int current, int required) {
+    String title,
+    String subtitle,
+    int current,
+    int required,
+  ) {
     bool isCurrent = current >= required;
     double progress = (current / required).clamp(0.0, 1.0);
 
@@ -936,21 +1067,27 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 16)),
-                    Text(subtitle,
-                        style:
-                            const TextStyle(fontSize: 12, color: Colors.grey)),
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
                   ],
                 ),
               ),
               Text(
                 isCurrent ? "CURRENT" : "EXPIRED",
                 style: TextStyle(
-                    color: isCurrent ? Colors.green : Colors.redAccent,
-                    fontWeight: FontWeight.bold,
-                    fontSize: 12),
+                  color: isCurrent ? Colors.green : Colors.redAccent,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 12,
+                ),
               )
             ],
           ),
@@ -968,7 +1105,9 @@ class _FlightListScreenState extends State<FlightListScreen> {
           Text(
             "$current / $required logged",
             style: TextStyle(
-                fontSize: 12, color: isCurrent ? Colors.green : Colors.grey),
+              fontSize: 12,
+              color: isCurrent ? Colors.green : Colors.grey,
+            ),
           )
         ],
       ),
@@ -988,19 +1127,23 @@ class _FlightListScreenState extends State<FlightListScreen> {
         child: const Icon(Icons.delete, color: Colors.white),
       ),
       confirmDismiss: (direction) async {
-        return await showDialog(
+        return await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
             title: const Text('Delete Flight?'),
             content: const Text('Are you sure? This cannot be undone.'),
             actions: [
               TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Cancel')),
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
               TextButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Delete',
-                      style: TextStyle(color: Colors.redAccent))),
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text(
+                  'Delete',
+                  style: TextStyle(color: Colors.redAccent),
+                ),
+              ),
             ],
           ),
         );
@@ -1018,40 +1161,52 @@ class _FlightListScreenState extends State<FlightListScreen> {
         child: ListTile(
           title: Text('${flight['departure']} ➔ ${flight['arrival']}'),
           subtitle: Text('$dateStr • ${flight['aircraftId']}'),
-          trailing: Text('${flight['totalTime']} hrs',
-              style: const TextStyle(
-                  color: Colors.blueAccent, fontWeight: FontWeight.bold)),
+          trailing: Text(
+            '${flight['totalTime']} hrs',
+            style: const TextStyle(
+              color: Colors.blueAccent,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           onTap: () async {
             final result = await Navigator.push(
-                context,
-                MaterialPageRoute(
-                    builder: (context) => FlightDetailScreen(flight: flight)));
+              context,
+              MaterialPageRoute(
+                builder: (context) => FlightDetailScreen(flight: flight),
+              ),
+            );
             if (result == true) _loadFlights();
           },
           onLongPress: () {
             showModalBottomSheet(
               context: context,
               shape: const RoundedRectangleBorder(
-                  borderRadius:
-                      BorderRadius.vertical(top: Radius.circular(16))),
+                borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+              ),
               builder: (context) => SafeArea(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Padding(
                       padding: const EdgeInsets.only(top: 16.0, bottom: 8.0),
-                      child: Text("Quick Actions",
-                          style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.grey[400])),
+                      child: Text(
+                        "Quick Actions",
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.grey[400],
+                        ),
+                      ),
                     ),
                     ListTile(
-                      leading:
-                          const Icon(Icons.flight_takeoff, color: Colors.green),
+                      leading: const Icon(
+                        Icons.flight_takeoff,
+                        color: Colors.green,
+                      ),
                       title: const Text('Next Leg'),
                       subtitle: const Text(
-                          'Start a new flight from this arrival airport'),
+                        'Start a new flight from this arrival airport',
+                      ),
                       onTap: () async {
                         Navigator.pop(context);
                         final nextLegData = {
@@ -1060,10 +1215,12 @@ class _FlightListScreenState extends State<FlightListScreen> {
                           'departure': flight['arrival'],
                         };
                         await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (context) => AddFlightScreen(
-                                    existingFlight: nextLegData)));
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) =>
+                                AddFlightScreen(existingFlight: nextLegData),
+                          ),
+                        );
                         _loadFlights();
                       },
                     ),
@@ -1079,10 +1236,12 @@ class _FlightListScreenState extends State<FlightListScreen> {
                         duplicatedData.remove('instructorSignaturePath');
 
                         await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                                builder: (context) => AddFlightScreen(
-                                    existingFlight: duplicatedData)));
+                          context,
+                          MaterialPageRoute(
+                            builder: (context) =>
+                                AddFlightScreen(existingFlight: duplicatedData),
+                          ),
+                        );
                         _loadFlights();
                       },
                     ),
@@ -1100,8 +1259,10 @@ class _FlightListScreenState extends State<FlightListScreen> {
     return Column(
       children: [
         Text(label, style: const TextStyle(color: Colors.grey)),
-        Text(value,
-            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+        Text(
+          value,
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+        ),
       ],
     );
   }
@@ -1110,8 +1271,14 @@ class _FlightListScreenState extends State<FlightListScreen> {
 class AircraftTypeDetailScreen extends StatelessWidget {
   final String type;
   final List<Map<String, dynamic>> flights;
-  const AircraftTypeDetailScreen(
-      {super.key, required this.type, required this.flights});
+  const AircraftTypeDetailScreen({
+    super.key,
+    required this.type,
+    required this.flights,
+  });
+
+  double _asDouble(dynamic val) =>
+      double.tryParse(val?.toString() ?? '0') ?? 0.0;
 
   @override
   Widget build(BuildContext context) {
@@ -1125,52 +1292,72 @@ class AircraftTypeDetailScreen extends StatelessWidget {
       ..sort((a, b) => b.value.length.compareTo(a.value.length));
 
     return Scaffold(
-        appBar: AppBar(title: Text("Type: $type")),
-        body: ListView.builder(
-          itemCount: sortedTails.length,
-          itemBuilder: (context, i) {
-            final tail = sortedTails[i].key;
-            final tailFlights = sortedTails[i].value;
-            double totalHours = tailFlights.fold(
-                0.0, (sum, f) => sum + (f['totalTime'] ?? 0.0));
+      appBar: AppBar(title: Text("Type: $type")),
+      body: ListView.builder(
+        itemCount: sortedTails.length,
+        itemBuilder: (context, i) {
+          final tail = sortedTails[i].key;
+          final tailFlights = sortedTails[i].value;
+          double totalHours = tailFlights.fold(
+            0.0,
+            (sum, f) => sum + _asDouble(f['totalTime']),
+          );
 
-            return Card(
-              margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              child: ListTile(
-                leading: const Icon(Icons.flight, color: Colors.blueAccent),
-                title: Text(tail,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 18,
-                        letterSpacing: 1.2)),
-                subtitle: Text("${tailFlights.length} flights"),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text("${totalHours.toStringAsFixed(1)} hrs",
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                    const Icon(Icons.chevron_right, color: Colors.grey),
-                  ],
+          return Card(
+            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            child: ListTile(
+              leading: const Icon(Icons.flight, color: Colors.blueAccent),
+              title: Text(
+                tail,
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 18,
+                  letterSpacing: 1.2,
                 ),
-                onTap: () {
-                  Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (context) => TailNumberDetailScreen(
-                              tail: tail, flights: tailFlights)));
-                },
               ),
-            );
-          },
-        ));
+              subtitle: Text("${tailFlights.length} flights"),
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    "${totalHours.toStringAsFixed(1)} hrs",
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const Icon(Icons.chevron_right, color: Colors.grey),
+                ],
+              ),
+              onTap: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (context) => TailNumberDetailScreen(
+                      tail: tail,
+                      flights: tailFlights,
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 
 class TailNumberDetailScreen extends StatelessWidget {
   final String tail;
   final List<Map<String, dynamic>> flights;
-  const TailNumberDetailScreen(
-      {super.key, required this.tail, required this.flights});
+  const TailNumberDetailScreen({
+    super.key,
+    required this.tail,
+    required this.flights,
+  });
+
+  double _asDouble(dynamic val) =>
+      double.tryParse(val?.toString() ?? '0') ?? 0.0;
+
+  int _asInt(dynamic val) => int.tryParse(val?.toString() ?? '0') ?? 0;
 
   Widget _buildStatRow(String label, double value, {bool isInt = false}) {
     if (value == 0) {
@@ -1181,11 +1368,14 @@ class TailNumberDetailScreen extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label,
-              style: const TextStyle(fontSize: 16, color: Colors.white70)),
-          Text(isInt ? value.toInt().toString() : value.toStringAsFixed(1),
-              style:
-                  const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+          Text(
+            label,
+            style: const TextStyle(fontSize: 16, color: Colors.white70),
+          ),
+          Text(
+            isInt ? value.toInt().toString() : value.toStringAsFixed(1),
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
         ],
       ),
     );
@@ -1193,17 +1383,16 @@ class TailNumberDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    double totalTime = flights.fold(0.0, (s, f) => s + (f['totalTime'] ?? 0.0));
-    double pic = flights.fold(0.0, (s, f) => s + (f['pic'] ?? 0.0));
-    double sic = flights.fold(0.0, (s, f) => s + (f['sic'] ?? 0.0));
-    double night = flights.fold(0.0, (s, f) => s + (f['night'] ?? 0.0));
-    double xc = flights.fold(0.0, (s, f) => s + (f['crossCountry'] ?? 0.0));
+    double totalTime =
+        flights.fold(0.0, (s, f) => s + _asDouble(f['totalTime']));
+    double pic = flights.fold(0.0, (s, f) => s + _asDouble(f['pic']));
+    double sic = flights.fold(0.0, (s, f) => s + _asDouble(f['sic']));
+    double night = flights.fold(0.0, (s, f) => s + _asDouble(f['night']));
+    double xc = flights.fold(0.0, (s, f) => s + _asDouble(f['crossCountry']));
     double actualInst =
-        flights.fold(0.0, (s, f) => s + (f['actualInstrument'] ?? 0.0));
-    int dayLdg =
-        flights.fold(0, (s, f) => s + ((f['dayLandings'] as int?) ?? 0));
-    int nightLdg =
-        flights.fold(0, (s, f) => s + ((f['nightLandings'] as int?) ?? 0));
+        flights.fold(0.0, (s, f) => s + _asDouble(f['actualInstrument']));
+    int dayLdg = flights.fold(0, (s, f) => s + _asInt(f['dayLandings']));
+    int nightLdg = flights.fold(0, (s, f) => s + _asInt(f['nightLandings']));
 
     return Scaffold(
       appBar: AppBar(title: Text("Aircraft: $tail")),
@@ -1215,37 +1404,52 @@ class TailNumberDetailScreen extends StatelessWidget {
             Card(
               elevation: 4,
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12)),
+                borderRadius: BorderRadius.circular(12),
+              ),
               child: Padding(
                 padding: const EdgeInsets.all(16.0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text("Accumulated Data",
-                        style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.blueAccent)),
+                    const Text(
+                      "Accumulated Data",
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.blueAccent,
+                      ),
+                    ),
                     const Divider(height: 20),
-                    _buildStatRow("Total Flights", flights.length.toDouble(),
-                        isInt: true),
+                    _buildStatRow(
+                      "Total Flights",
+                      flights.length.toDouble(),
+                      isInt: true,
+                    ),
                     _buildStatRow("Total Time", totalTime),
                     _buildStatRow("PIC Time", pic),
                     _buildStatRow("SIC Time", sic),
                     _buildStatRow("Cross Country", xc),
                     _buildStatRow("Night Time", night),
                     _buildStatRow("Actual Instrument", actualInst),
-                    _buildStatRow("Day Landings", dayLdg.toDouble(),
-                        isInt: true),
-                    _buildStatRow("Night Landings", nightLdg.toDouble(),
-                        isInt: true),
+                    _buildStatRow(
+                      "Day Landings",
+                      dayLdg.toDouble(),
+                      isInt: true,
+                    ),
+                    _buildStatRow(
+                      "Night Landings",
+                      nightLdg.toDouble(),
+                      isInt: true,
+                    ),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 24),
-            const Text("Flight History",
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const Text(
+              "Flight History",
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
             const SizedBox(height: 8),
             Expanded(
               child: ListView.builder(
@@ -1259,14 +1463,17 @@ class TailNumberDetailScreen extends StatelessWidget {
                     leading: const Icon(Icons.history, color: Colors.grey),
                     title: Text('${f['departure']} ➔ ${f['arrival']}'),
                     subtitle: Text(dateStr),
-                    trailing: Text('${f['totalTime']} hrs',
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    trailing: Text(
+                      '${f['totalTime']} hrs',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     onTap: () {
                       Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (context) =>
-                                  FlightDetailScreen(flight: f)));
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => FlightDetailScreen(flight: f),
+                        ),
+                      );
                     },
                   );
                 },
@@ -1282,8 +1489,11 @@ class TailNumberDetailScreen extends StatelessWidget {
 class AirportDetailScreen extends StatelessWidget {
   final String airport;
   final List<Map<String, dynamic>> flights;
-  const AirportDetailScreen(
-      {super.key, required this.airport, required this.flights});
+  const AirportDetailScreen({
+    super.key,
+    required this.airport,
+    required this.flights,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1301,20 +1511,27 @@ class AirportDetailScreen extends StatelessWidget {
                   margin:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   child: ListTile(
-                    leading:
-                        const Icon(Icons.location_on, color: Colors.blueAccent),
+                    leading: const Icon(
+                      Icons.location_on,
+                      color: Colors.blueAccent,
+                    ),
                     title:
                         Text('${flight['departure']} ➔ ${flight['arrival']}'),
                     subtitle: Text(
-                        '$dateStr • ${flight['aircraftId']} (${flight['aircraftType']})'),
-                    trailing: Text('${flight['totalTime']} hrs',
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                      '$dateStr • ${flight['aircraftId']} (${flight['aircraftType']})',
+                    ),
+                    trailing: Text(
+                      '${flight['totalTime']} hrs',
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     onTap: () {
                       Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (context) =>
-                                  FlightDetailScreen(flight: flight)));
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) =>
+                              FlightDetailScreen(flight: flight),
+                        ),
+                      );
                     },
                   ),
                 );

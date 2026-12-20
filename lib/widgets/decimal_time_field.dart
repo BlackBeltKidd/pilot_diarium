@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 class DecimalTimeField extends StatefulWidget {
@@ -7,10 +7,10 @@ class DecimalTimeField extends StatefulWidget {
   final bool readOnly;
 
   const DecimalTimeField({
-    super.key, 
-    required this.label, 
+    super.key,
+    required this.label,
     required this.controller,
-    this.readOnly = false, 
+    this.readOnly = false,
   });
 
   @override
@@ -25,7 +25,7 @@ class _DecimalTimeFieldState extends State<DecimalTimeField> {
   void initState() {
     super.initState();
     _focusNode = FocusNode();
-    
+
     // 2. Listen directly to this specific text box's cursor
     _focusNode.addListener(() {
       if (!_focusNode.hasFocus) {
@@ -45,10 +45,10 @@ class _DecimalTimeFieldState extends State<DecimalTimeField> {
       double? val = double.tryParse(text);
       if (val != null) {
         String formatted = val.toStringAsFixed(1);
-        
+
         if (widget.controller.text != formatted) {
           // 4. The ULTIMATE brute-force UI update
-          // This tells Flutter: "Wipe the current text, insert this new formatted text, 
+          // This tells Flutter: "Wipe the current text, insert this new formatted text,
           // and move the blinking cursor to the very end of the word."
           widget.controller.value = TextEditingValue(
             text: formatted,
@@ -73,12 +73,13 @@ class _DecimalTimeFieldState extends State<DecimalTimeField> {
       readOnly: widget.readOnly,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
       inputFormatters: [
-        FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')), 
+        FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d*')),
       ],
       decoration: InputDecoration(
         labelText: widget.label,
         border: const OutlineInputBorder(),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+        contentPadding:
+            const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
         filled: widget.readOnly,
         fillColor: widget.readOnly ? Colors.white10 : null,
       ),

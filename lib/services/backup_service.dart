@@ -1,45 +1,61 @@
+import 'dart:convert';
 import 'dart:io';
-import 'package:file_picker/file_picker.dart'; 
+import 'package:file_picker/file_picker.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart';
-import 'package:sqflite/sqflite.dart'; 
-import 'package:flutter/material.dart';
-import '../database/database_helper.dart'; 
+import 'package:sqflite/sqflite.dart';
+import '../database/database_helper.dart';
 
 class BackupService {
-  
-  /// Allows user to select a .db file and overwrite the current database
-  // 1. Notice we changed this to Future<bool>
-  static Future<bool> restoreBackup(BuildContext context) async {
+  /// Allows the user to select a valid SQLite (.db) backup and restore it.
+  static Future<bool> restoreBackup([BuildContext? context]) async {
     try {
-      // 2. Pick the backup file (Using the modern FilePicker.platform syntax)
-      FilePickerResult? result = await FilePicker.pickFiles(
+      final PlatformFile? pickedFile = await FilePicker.pickFile(
         type: FileType.any,
       );
 
-      // 3. THE FIX: If they hit "Cancel", return false immediately!
-      if (result == null || result.files.single.path == null) {
-        return false; 
+      if (pickedFile == null || pickedFile.path == null) {
+        return false;
       }
 
-      // 4. They picked a file, let's grab it
-      File backupFile = File(result.files.single.path!);
+      final File backupFile = File(pickedFile.path!);
+      if (!await backupFile.exists()) {
+        throw Exception('Backup file could not be accessed.');
+      }
 
-      // 5. Get the path to the LIVE database (Fixed to use getDatabasesPath!)
-      final dbFolder = await getDatabasesPath();
-      final dbPath = join(dbFolder, 'logbook.db'); 
+      // Verify SQLite 3 magic header before closing or overwriting the live DB
+      final List<int> headerBytes =
+          await backupFile.openRead(0, 16).expand((chunk) => chunk).toList();
+      if (headerBytes.length < 16 ||
+          utf8.decode(headerBytes.sublist(0, 16), allowMalformed: true) !=
+              'SQLite format 3\x00') {
+        throw Exception(
+          'Selected file is not a valid SQLite (.db) logbook backup.',
+        );
+      }
 
-      // 6. Close the database connection before overwriting to avoid file corruption
-      await DatabaseHelper.instance.closeDB(); 
-      
-      // 7. Overwrite the live database
+      final String dbFolder = await getDatabasesPath();
+      final String dbPath = join(dbFolder, 'logbook.db');
+
+      // Close active DB connection and remove any stale WAL/SHM journal files
+      await DatabaseHelper.instance.closeDB();
+
+      for (final suffix in ['-wal', '-shm']) {
+        final journalFile = File('$dbPath$suffix');
+        if (await journalFile.exists()) {
+          await journalFile.delete();
+        }
+      }
+
+      // Overwrite live database and ensure newer tables exist on older backups
       await backupFile.copy(dbPath);
+      await DatabaseHelper.instance.database;
+      await DatabaseHelper.instance.ensureEndorsementsTableExists();
 
-      // 8. Return true so the Settings Screen knows to show the green SnackBar!
       return true;
-
     } catch (e) {
-      // If it crashes, throw the error back to the Settings Screen so it turns red
-      throw Exception(e.toString()); 
+      final cleanMessage = e.toString().replaceFirst('Exception: ', '');
+      throw Exception(cleanMessage);
     }
   }
 }

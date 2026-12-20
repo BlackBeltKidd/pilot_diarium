@@ -1,26 +1,29 @@
-import '../models/flight_record.dart'; 
+import '../models/flight_record.dart';
 import '../database/database_helper.dart';
 
 class ImportHelper {
-
   // --- THE NEW SUPER PARSER ---
   static Future<Map<String, int>> processSmartImport(String rawText) async {
     // 1. Destroy BOMs and Apple's invisible UTF-16 Null Bytes first
-    rawText = rawText.replaceAll('\uFEFF', '').replaceAll('\x00', ''); 
+    rawText = rawText.replaceAll('\uFEFF', '').replaceAll('\x00', '');
     List<String> lines = rawText.split(RegExp(r'\r\n|\r|\n'));
-    
+
     List<String> aircraftLines = [];
     List<String> flightLines = [];
-    
+
     // Default assumption: It's a standard flight log
     bool isParsingAircraft = false;
-    bool isParsingFlights = true; 
-    
+    bool isParsingFlights = true;
+
     String fullTextLower = rawText.toLowerCase();
-    
-    if (fullTextLower.contains('table: flights') || fullTextLower.contains('flights table') || fullTextLower.contains('table: aircraft') || fullTextLower.contains('aircraft table')) {
-      isParsingFlights = false; 
-    } else if (lines.first.toLowerCase().contains('aircraft') && !lines.first.toLowerCase().contains('date')) {
+
+    if (fullTextLower.contains('table: flights') ||
+        fullTextLower.contains('flights table') ||
+        fullTextLower.contains('table: aircraft') ||
+        fullTextLower.contains('aircraft table')) {
+      isParsingFlights = false;
+    } else if (lines.first.toLowerCase().contains('aircraft') &&
+        !lines.first.toLowerCase().contains('date')) {
       isParsingAircraft = true;
       isParsingFlights = false;
     }
@@ -28,25 +31,31 @@ class ImportHelper {
     // Scan Line by Line and Route Data
     for (String line in lines) {
       String lowerLine = line.toLowerCase().trim();
-      
+
       // We strip the invisible commas ForeFlight adds so we can read the table names!
-      String cleanLower = lowerLine.replaceAll(',', '').replaceAll('"', '').trim();
-      
+      String cleanLower =
+          lowerLine.replaceAll(',', '').replaceAll('"', '').trim();
+
       // Look for ForeFlight or LogTen Section Dividers
-      if (cleanLower.startsWith('table: aircraft') || cleanLower.startsWith('aircraft table') || cleanLower.startsWith('vehicles table')) {
+      if (cleanLower.startsWith('table: aircraft') ||
+          cleanLower.startsWith('aircraft table') ||
+          cleanLower.startsWith('vehicles table')) {
         isParsingAircraft = true;
         isParsingFlights = false;
-        continue; 
-      } else if (cleanLower.startsWith('table: flights') || cleanLower.startsWith('flights table')) {
+        continue;
+      } else if (cleanLower.startsWith('table: flights') ||
+          cleanLower.startsWith('flights table')) {
         isParsingAircraft = false;
         isParsingFlights = true;
-        continue; 
-      } else if (cleanLower.startsWith('table: certificates') || cleanLower.startsWith('certificates table') || cleanLower.startsWith('table: endorsements')) {
+        continue;
+      } else if (cleanLower.startsWith('table: certificates') ||
+          cleanLower.startsWith('certificates table') ||
+          cleanLower.startsWith('table: endorsements')) {
         isParsingAircraft = false;
         isParsingFlights = false;
         continue;
       }
-      
+
       // If the line has data, send it to the correct holding tank
       if (line.trim().isNotEmpty) {
         if (isParsingAircraft) {
@@ -56,7 +65,7 @@ class ImportHelper {
         }
       }
     }
-    
+
     // Process the Aircraft Tank
     int aircraftAdded = 0;
     if (aircraftLines.isNotEmpty) {
@@ -71,17 +80,18 @@ class ImportHelper {
     for (var ac in hangarData) {
       hangarMap[ac['tailNumber'].toString().toUpperCase()] = ac;
     }
-    
+
     // Process the Flights Tank
     int flightsAdded = 0;
     if (flightLines.isNotEmpty) {
-      List<FlightRecord> parsedFlights = parseUniversalFile(flightLines.join('\n'), hangarMap);
+      List<FlightRecord> parsedFlights =
+          parseUniversalFile(flightLines.join('\n'), hangarMap);
       for (var flight in parsedFlights) {
         int id = await DatabaseHelper.instance.insertFlight(flight);
-        if (id != -1) flightsAdded++; 
+        if (id != -1) flightsAdded++;
       }
     }
-    
+
     return {'aircraft': aircraftAdded, 'flights': flightsAdded};
   }
 
@@ -90,18 +100,37 @@ class ImportHelper {
     List<String> lines = rawText.split(RegExp(r'\r\n|\r|\n'));
     if (lines.isEmpty) return 0;
 
-    List<String> headers = _splitLine(lines.first, lines.first.contains('\t') ? '\t' : ',');
-    headers = headers.map((h) => h.toLowerCase().trim().replaceAll(RegExp(r'[^a-z0-9]'), '')).toList();
+    List<String> headers =
+        _splitLine(lines.first, lines.first.contains('\t') ? '\t' : ',');
+    headers = headers
+        .map((h) => h.toLowerCase().trim().replaceAll(RegExp(r'[^a-z0-9]'), ''))
+        .toList();
 
     int tailIndex = -1, typeIndex = -1, classIndex = -1, engineIndex = -1;
 
     for (int i = 0; i < headers.length; i++) {
       String header = headers[i];
-      if (header == 'aircraftid' || header == 'tail' || header == 'registration') tailIndex = i;
-      if (header == 'typecode' || header == 'type' || header == 'equipmenttype' || header == 'makemodel' || header == 'model') {
-        if (typeIndex == -1) typeIndex = i; // Prefer the first match (TypeCode over Model)
+      if (header == 'aircraftid' ||
+          header == 'tail' ||
+          header == 'registration') {
+        tailIndex = i;
       }
-      if (header == 'class' || header == 'category' || header == 'categoryclass' || header == 'aircraftclassfaa' || header == 'aircraftclass') classIndex = i;
+      if (header == 'typecode' ||
+          header == 'type' ||
+          header == 'equipmenttype' ||
+          header == 'makemodel' ||
+          header == 'model') {
+        if (typeIndex == -1) {
+          typeIndex = i; // Prefer the first match (TypeCode over Model)
+        }
+      }
+      if (header == 'class' ||
+          header == 'category' ||
+          header == 'categoryclass' ||
+          header == 'aircraftclassfaa' ||
+          header == 'aircraftclass') {
+        classIndex = i;
+      }
       if (header == 'enginetype' || header == 'powerplant') engineIndex = i;
     }
 
@@ -117,38 +146,52 @@ class ImportHelper {
         String tail = columns[tailIndex].replaceAll('"', '').trim();
         if (tail.isEmpty) continue;
 
-        String type = typeIndex != -1 && columns.length > typeIndex ? columns[typeIndex].replaceAll('"', '').trim() : 'Unknown';
-        
-        String rawClass = classIndex != -1 && columns.length > classIndex ? columns[classIndex].replaceAll('"', '').trim().toLowerCase() : '';
-        String aClass = 'ASEL (Airplane Single-Engine Land)';
-        if (rawClass.contains('multi') && rawClass.contains('land')) aClass = 'AMEL (Airplane Multi-Engine Land)';
-        if (rawClass.contains('single') && rawClass.contains('sea')) aClass = 'ASES (Airplane Single-Engine Sea)';
-        if (rawClass.contains('multi') && rawClass.contains('sea')) aClass = 'AMES (Airplane Multi-Engine Sea)';
-        if (rawClass.contains('rotor') || rawClass.contains('heli')) aClass = 'Rotorcraft / Helicopter';
+        String type = typeIndex != -1 && columns.length > typeIndex
+            ? columns[typeIndex].replaceAll('"', '').trim()
+            : 'Unknown';
 
-        String rawEngine = engineIndex != -1 && columns.length > engineIndex ? columns[engineIndex].replaceAll('"', '').trim().toLowerCase() : '';
+        String rawClass = classIndex != -1 && columns.length > classIndex
+            ? columns[classIndex].replaceAll('"', '').trim().toLowerCase()
+            : '';
+        String aClass = 'ASEL (Airplane Single-Engine Land)';
+        if (rawClass.contains('multi') && rawClass.contains('land')) {
+          aClass = 'AMEL (Airplane Multi-Engine Land)';
+        }
+        if (rawClass.contains('single') && rawClass.contains('sea')) {
+          aClass = 'ASES (Airplane Single-Engine Sea)';
+        }
+        if (rawClass.contains('multi') && rawClass.contains('sea')) {
+          aClass = 'AMES (Airplane Multi-Engine Sea)';
+        }
+        if (rawClass.contains('rotor') || rawClass.contains('heli')) {
+          aClass = 'Rotorcraft / Helicopter';
+        }
+
+        String rawEngine = engineIndex != -1 && columns.length > engineIndex
+            ? columns[engineIndex].replaceAll('"', '').trim().toLowerCase()
+            : '';
         String engine = 'Piston';
         if (rawEngine.contains('turboprop')) engine = 'Turboprop';
-        if (rawEngine.contains('jet') || rawEngine.contains('turbofan')) engine = 'Jet / Turbofan';
+        if (rawEngine.contains('jet') || rawEngine.contains('turbofan')) {
+          engine = 'Jet / Turbofan';
+        }
         if (rawEngine.contains('electric')) engine = 'Electric';
 
-       
         Map<String, dynamic> modelData = {
-          'modelCode': type,       // e.g., C172
+          'modelCode': type, // e.g., C172
           'aircraftClass': aClass, // e.g., ASEL
-          'engineType': engine,    // e.g., Piston
-          'isComplex': 0,          // Defaults for imported data
+          'engineType': engine, // e.g., Piston
+          'isComplex': 0, // Defaults for imported data
           'isRetractable': 0,
           'isHighPerf': 0,
         };
         await DatabaseHelper.instance.insertOrUpdateModel(modelData);
 
-        
         Map<String, dynamic> tailData = {
-          'tailNumber': tail,      // e.g., N12345
-          'modelCode': type,       // This links it to the model above!
+          'tailNumber': tail, // e.g., N12345
+          'modelCode': type, // This links it to the model above!
           'isTAA': 0,
-          'isFavorite': 0, 
+          'isFavorite': 0,
         };
         await DatabaseHelper.instance.insertOrUpdateTail(tailData);
 
@@ -159,7 +202,8 @@ class ImportHelper {
   }
 
   // --- THE UNIVERSAL FLIGHT PARSER ---
-  static List<FlightRecord> parseUniversalFile(String rawText, Map<String, Map<String, dynamic>> hangarMap) {
+  static List<FlightRecord> parseUniversalFile(
+      String rawText, Map<String, Map<String, dynamic>> hangarMap) {
     List<String> lines = rawText.split(RegExp(r'\r\n|\r|\n'));
     List<FlightRecord> importedFlights = [];
 
@@ -171,14 +215,18 @@ class ImportHelper {
     for (int i = 0; i < lines.length; i++) {
       String rawLine = lines[i];
       if (rawLine.trim().isEmpty) continue;
-      String cleanLine = rawLine.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
-      
-      if (cleanLine.contains('date') && 
-         (cleanLine.contains('aircraft') || cleanLine.contains('tail')) && 
-         (cleanLine.contains('from') || cleanLine.contains('route') || cleanLine.contains('departure'))) {
+      String cleanLine =
+          rawLine.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
+
+      if (cleanLine.contains('date') &&
+          (cleanLine.contains('aircraft') || cleanLine.contains('tail')) &&
+          (cleanLine.contains('from') ||
+              cleanLine.contains('route') ||
+              cleanLine.contains('departure'))) {
         headerIndex = i;
-        detectedDelimiter = rawLine.split('\t').length > rawLine.split(',').length ? '\t' : ',';
-        break; 
+        detectedDelimiter =
+            rawLine.split('\t').length > rawLine.split(',').length ? '\t' : ',';
+        break;
       }
     }
 
@@ -192,7 +240,9 @@ class ImportHelper {
       String line = lines[i].trim();
       if (line.isEmpty) continue;
 
-      List<String> values = _splitLine(line, detectedDelimiter).map((v) => v.trim().replaceAll('"', '')).toList();
+      List<String> values = _splitLine(line, detectedDelimiter)
+          .map((v) => v.trim().replaceAll('"', ''))
+          .toList();
       Map<String, dynamic> rowData = {};
 
       for (int j = 0; j < headers.length && j < values.length; j++) {
@@ -226,14 +276,22 @@ class ImportHelper {
     return row;
   }
 
-  static double _parseDouble(dynamic val) => double.tryParse(val?.toString().replaceAll(RegExp(r'[^0-9.]'), '') ?? '') ?? 0.0;
-  static int _parseInt(dynamic val) => int.tryParse(val?.toString().replaceAll(RegExp(r'[^0-9]'), '') ?? '') ?? 0;
+  static double _parseDouble(dynamic val) =>
+      double.tryParse(
+          val?.toString().replaceAll(RegExp(r'[^0-9.]'), '') ?? '') ??
+      0.0;
+  static int _parseInt(dynamic val) =>
+      int.tryParse(val?.toString().replaceAll(RegExp(r'[^0-9]'), '') ?? '') ??
+      0;
   static String _parseStr(dynamic val) => val?.toString().trim() ?? '';
-  static bool _parseBool(dynamic val) => val == true || val?.toString().toLowerCase() == 'true' || val?.toString() == '1';
+  static bool _parseBool(dynamic val) =>
+      val == true ||
+      val?.toString().toLowerCase() == 'true' ||
+      val?.toString() == '1';
 
   static DateTime _parseDate(String rawDate) {
     DateTime? date = DateTime.tryParse(rawDate);
-    if (date != null) return date; 
+    if (date != null) return date;
     try {
       List<String> parts = rawDate.split(RegExp(r'[-/]'));
       if (parts.length == 3) {
@@ -243,27 +301,34 @@ class ImportHelper {
         int d = int.parse(parts[parts[0].length == 4 ? 2 : 1]);
         return DateTime(year, m, d);
       }
-    } catch (e) { /* Default to now */ }
+    } catch (e) {/* Default to now */}
     return DateTime.now();
   }
 
-  static FlightRecord? _buildFlightFromMap(Map<String, dynamic> rowData, Map<String, Map<String, dynamic>> hangarMap) {
-    String? rawDate = rowData['date']?.toString() ?? rowData['flightdate']?.toString();
+  static FlightRecord? _buildFlightFromMap(Map<String, dynamic> rowData,
+      Map<String, Map<String, dynamic>> hangarMap) {
+    String? rawDate =
+        rowData['date']?.toString() ?? rowData['flightdate']?.toString();
     if (rawDate == null || rawDate.isEmpty) return null;
 
-    String tail = _parseStr(rowData['aircraftid'] ?? rowData['tail'] ?? rowData['tailnumber']);
-    
+    String tail = _parseStr(
+        rowData['aircraftid'] ?? rowData['tail'] ?? rowData['tailnumber']);
+
     // ForeFlight flight logs don't include the Type! They only include it in the Aircraft Table.
     // So we try to find it in the row, but fallback to our injected Hangar Map if it's missing.
-    String type = _parseStr(rowData['equipmenttype'] ?? rowData['makemodel'] ?? rowData['aircrafttype'] ?? rowData['type'] ?? rowData['aircraftmodel']);
+    String type = _parseStr(rowData['equipmenttype'] ??
+        rowData['makemodel'] ??
+        rowData['aircrafttype'] ??
+        rowData['type'] ??
+        rowData['aircraftmodel']);
     String engine = 'Piston';
     String aClass = 'ASEL (Airplane Single-Engine Land)';
-    
+
     if (tail.isNotEmpty && hangarMap.containsKey(tail.toUpperCase())) {
-       final ac = hangarMap[tail.toUpperCase()]!;
-       if (type.isEmpty) type = ac['typeCode'] ?? '';
-       engine = ac['engineType'] ?? 'Piston';
-       aClass = ac['aircraftClass'] ?? 'ASEL (Airplane Single-Engine Land)';
+      final ac = hangarMap[tail.toUpperCase()]!;
+      if (type.isEmpty) type = ac['typeCode'] ?? '';
+      engine = ac['engineType'] ?? 'Piston';
+      aClass = ac['aircraftClass'] ?? 'ASEL (Airplane Single-Engine Land)';
     }
 
     return FlightRecord(
@@ -272,46 +337,74 @@ class ImportHelper {
       aircraftType: type,
       engineType: engine,
       aircraftClass: aClass,
-      
+
       // Defaults because these aren't typically tracked outside of the profile
       isComplex: _parseBool(rowData['_injected_complex']),
       isHighPerformance: _parseBool(rowData['_injected_hp']),
       isTAA: _parseBool(rowData['_injected_taa']),
 
-      departure: _parseStr(rowData['from'] ?? rowData['departure'] ?? rowData['origin']),
+      departure: _parseStr(
+          rowData['from'] ?? rowData['departure'] ?? rowData['origin']),
       route: _parseStr(rowData['route']),
-      arrival: _parseStr(rowData['to'] ?? rowData['arrival'] ?? rowData['destination']),
+      arrival: _parseStr(
+          rowData['to'] ?? rowData['arrival'] ?? rowData['destination']),
       distance: _parseDouble(rowData['distance'] ?? rowData['dist']),
-      totalTime: _parseDouble(rowData['totaltime'] ?? rowData['time'] ?? rowData['total'] ?? rowData['duration']),
+      totalTime: _parseDouble(rowData['totaltime'] ??
+          rowData['time'] ??
+          rowData['total'] ??
+          rowData['duration']),
       night: _parseDouble(rowData['night']),
-      actualInstrument: _parseDouble(rowData['actualinstrument'] ?? rowData['actualinst'] ?? rowData['actual'] ?? rowData['ifr']),
-      simulatedInstrument: _parseDouble(rowData['simulatedinstrument'] ?? rowData['siminst'] ?? rowData['simulated'] ?? rowData['hood']),
-      
-      simulator: _parseDouble(rowData['simulatedflight'] ?? rowData['simulator'] ?? rowData['sim'] ?? rowData['groundtrainer']),
-      
+      actualInstrument: _parseDouble(rowData['actualinstrument'] ??
+          rowData['actualinst'] ??
+          rowData['actual'] ??
+          rowData['ifr']),
+      simulatedInstrument: _parseDouble(rowData['simulatedinstrument'] ??
+          rowData['siminst'] ??
+          rowData['simulated'] ??
+          rowData['hood']),
+
+      simulator: _parseDouble(rowData['simulatedflight'] ??
+          rowData['simulator'] ??
+          rowData['sim'] ??
+          rowData['groundtrainer']),
+
       pic: _parseDouble(rowData['pic']),
       sic: _parseDouble(rowData['sic']),
-      dualReceived: _parseDouble(rowData['dualreceived'] ?? rowData['dualrcvd'] ?? rowData['dual']),
-      dualGiven: _parseDouble(rowData['dualgiven'] ?? rowData['instructor'] ?? rowData['asinstructor']),
+      dualReceived: _parseDouble(
+          rowData['dualreceived'] ?? rowData['dualrcvd'] ?? rowData['dual']),
+      dualGiven: _parseDouble(rowData['dualgiven'] ??
+          rowData['instructor'] ??
+          rowData['asinstructor']),
       solo: _parseDouble(rowData['solo']),
-      crossCountry: _parseDouble(rowData['crosscountry'] ?? rowData['xc'] ?? rowData['crosscountrytime']),
-      dualReceivedNight: _parseDouble(rowData['dualreceivednight'] ?? rowData['dualnight']),
+      crossCountry: _parseDouble(rowData['crosscountry'] ??
+          rowData['xc'] ??
+          rowData['crosscountrytime']),
+      dualReceivedNight:
+          _parseDouble(rowData['dualreceivednight'] ?? rowData['dualnight']),
       picNight: _parseDouble(rowData['picnight']),
       xcNight: _parseDouble(rowData['xcnight']),
       flightRule: _parseStr(rowData['flightrule'] ?? rowData['rules']),
       totalDuty: _parseDouble(rowData['totalduty'] ?? rowData['duty']),
-      
-      dayTakeoffs: _parseInt(rowData['daytakeoffs'] ?? rowData['dayto'] ?? rowData['takeoffs']),
-      dayLandings: _parseInt(rowData['daylandingsfullstop'] ?? rowData['daylandings'] ?? rowData['dayldg'] ?? rowData['landings']),
+
+      dayTakeoffs: _parseInt(
+          rowData['daytakeoffs'] ?? rowData['dayto'] ?? rowData['takeoffs']),
+      dayLandings: _parseInt(rowData['daylandingsfullstop'] ??
+          rowData['daylandings'] ??
+          rowData['dayldg'] ??
+          rowData['landings']),
       nightTakeoffs: _parseInt(rowData['nighttakeoffs'] ?? rowData['nightto']),
-      nightLandings: _parseInt(rowData['nightlandingsfullstop'] ?? rowData['nightlandings'] ?? rowData['nightldg']),
-      
+      nightLandings: _parseInt(rowData['nightlandingsfullstop'] ??
+          rowData['nightlandings'] ??
+          rowData['nightldg']),
+
       approach1: _parseStr(rowData['approach1']),
       approach2: _parseStr(rowData['approach2']),
       approach3: _parseStr(rowData['approach3']),
       holds: _parseInt(rowData['holds'] ?? rowData['holding']),
-      
-      remarks: _parseStr(rowData['pilotcomments'] ?? rowData['remarks'] ?? rowData['comments']),
+
+      remarks: _parseStr(rowData['pilotcomments'] ??
+          rowData['remarks'] ??
+          rowData['comments']),
     );
   }
 }

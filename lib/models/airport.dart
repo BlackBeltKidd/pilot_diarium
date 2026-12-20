@@ -24,7 +24,7 @@ class Airport {
   // Calculates the great-circle distance between two airports in Nautical Miles
   static double calculateDistanceNM(Airport from, Airport to) {
     const double earthRadiusNm = 3440.065; // Earth radius in nautical miles
-    
+
     // Convert degrees to radians
     double lat1 = from.lat * pi / 180.0;
     double lon1 = from.lon * pi / 180.0;
@@ -36,9 +36,9 @@ class Airport {
 
     double a = sin(dLat / 2) * sin(dLat / 2) +
         cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2);
-    
+
     double c = 2 * atan2(sqrt(a), sqrt(1 - a));
-    
+
     return earthRadiusNm * c;
   }
 }

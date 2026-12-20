@@ -1,3 +1,5 @@
 {
-    "wakatime.align": "right"
+    "wakatime.align": "right",
+    "cmake.sourceDirectory": "/Users/x/Development/pilot_diarium-main/linux/runner",
+    "java.configuration.updateBuildConfiguration": "interactive"
 }

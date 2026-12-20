@@ -5,14 +5,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/airport.dart';
 
 class AirportApiService {
-  
   /// Reaches out to the internet, trying API Ninjas first, then falling back to FAA Data
   static Future<Airport?> fetchAirportLive(String code) async {
     final queryCode = code.toUpperCase().trim();
 
     // Tier 1 Attempt: API Ninjas (Requires User's API Key)
     Airport? airport = await _fetchFromApiNinjas(queryCode);
-    
+
     if (airport != null) {
       return airport;
     }
@@ -36,8 +35,10 @@ class AirportApiService {
       }
 
       // 3. If they have a key, run the search!
-      final url = Uri.parse('https://api.api-ninjas.com/v1/airports?icao=$code');
-      final response = await http.get(url, headers: {'X-Api-Key': apiKey.trim()});
+      final url =
+          Uri.parse('https://api.api-ninjas.com/v1/airports?icao=$code');
+      final response =
+          await http.get(url, headers: {'X-Api-Key': apiKey.trim()});
 
       if (response.statusCode == 200) {
         final List<dynamic> dataList = json.decode(response.body);
@@ -63,20 +64,21 @@ class AirportApiService {
   // --- TIER 2: FAA DATA (AviationAPI) ---
   static Future<Airport?> _fetchFromFaa(String code) async {
     try {
-      final url = Uri.parse('https://api.aviationapi.com/v1/airports?apt=$code');
+      final url =
+          Uri.parse('https://api.aviationapi.com/v1/airports?apt=$code');
       final response = await http.get(url);
 
       if (response.statusCode == 200) {
         final Map<String, dynamic> dataMap = json.decode(response.body);
-        
+
         if (dataMap.containsKey(code) && dataMap[code].isNotEmpty) {
           final data = dataMap[code][0];
-          
+
           return Airport(
             code: code,
             name: data['facility_name'] ?? 'Unknown Airport',
             city: data['city'] ?? 'Unknown City',
-            country: data['country'] ?? 'USA', 
+            country: data['country'] ?? 'USA',
             lat: double.tryParse(data['lat'].toString()) ?? 0.0,
             lon: double.tryParse(data['lon'].toString()) ?? 0.0,
           );

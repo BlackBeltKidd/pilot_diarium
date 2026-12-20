@@ -1,5 +1,5 @@
 import 'dart:math';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../database/database_helper.dart';
@@ -14,7 +14,7 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   bool _isLoading = true;
   String _logbookName = "My Logbook";
-  
+
   // High-Level Stats
   double _totalHours = 0;
   double _picHours = 0;
@@ -32,16 +32,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Map<String, double> _hoursByClass = {};
   Map<String, double> _hoursByType = {};
   Map<String, double> _hoursByEngine = {};
-  
+
   // Controls what the chart shows
-  String _chartMode = 'Type'; 
+  String _chartMode = 'Type';
   bool _isPieChart = true;
 
   // A premium color palette for dynamic charts
   final List<Color> _chartColors = [
-    Colors.blueAccent, Colors.orangeAccent, Colors.purpleAccent, 
-    Colors.greenAccent, Colors.redAccent, Colors.tealAccent, 
-    Colors.indigoAccent, Colors.amberAccent, Colors.pinkAccent
+    Colors.blueAccent,
+    Colors.orangeAccent,
+    Colors.purpleAccent,
+    Colors.greenAccent,
+    Colors.redAccent,
+    Colors.tealAccent,
+    Colors.indigoAccent,
+    Colors.amberAccent,
+    Colors.pinkAccent
   ];
 
   @override
@@ -64,7 +70,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     double total = 0, pic = 0, sic = 0;
     double dualR = 0, dualG = 0, night = 0, actualI = 0, simI = 0;
     int landings = 0;
-    
+
     Map<String, double> tempClass = {};
     Map<String, double> tempType = {};
     Map<String, double> tempEngine = {};
@@ -75,14 +81,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
       double p = double.tryParse(f['pic']?.toString() ?? '0') ?? 0;
       int lDay = int.tryParse(f['dayLandings']?.toString() ?? '0') ?? 0;
       int lNight = int.tryParse(f['nightLandings']?.toString() ?? '0') ?? 0;
-      
+
       // Detailed Stats (Ensure these match your database column names!)
-      double s = double.tryParse((f['sic'] ?? f['secondInCommand'])?.toString() ?? '0') ?? 0;
-      double dr = double.tryParse((f['dualReceived'] ?? f['dual_received'])?.toString() ?? '0') ?? 0;
-      double dg = double.tryParse((f['dualGiven'] ?? f['dual_given'])?.toString() ?? '0') ?? 0;
-      double n = double.tryParse((f['night'] ?? f['nightTime'])?.toString() ?? '0') ?? 0;
-      double ai = double.tryParse((f['actualInstrument'] ?? f['actual_instrument'])?.toString() ?? '0') ?? 0;
-      double si = double.tryParse((f['simulatedInstrument'] ?? f['simulated_instrument'])?.toString() ?? '0') ?? 0;
+      double s = double.tryParse(
+              (f['sic'] ?? f['secondInCommand'])?.toString() ?? '0') ??
+          0;
+      double dr = double.tryParse(
+              (f['dualReceived'] ?? f['dual_received'])?.toString() ?? '0') ??
+          0;
+      double dg = double.tryParse(
+              (f['dualGiven'] ?? f['dual_given'])?.toString() ?? '0') ??
+          0;
+      double n =
+          double.tryParse((f['night'] ?? f['nightTime'])?.toString() ?? '0') ??
+              0;
+      double ai = double.tryParse(
+              (f['actualInstrument'] ?? f['actual_instrument'])?.toString() ??
+                  '0') ??
+          0;
+      double si = double.tryParse(
+              (f['simulatedInstrument'] ?? f['simulated_instrument'])
+                      ?.toString() ??
+                  '0') ??
+          0;
 
       String aClass = f['aircraftClass']?.toString().trim() ?? '';
       String aType = f['aircraftType']?.toString().trim() ?? '';
@@ -93,8 +114,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (aEngine.isEmpty) aEngine = 'Unknown Engine';
 
       // Aggregate totals
-      total += t; pic += p; sic += s;
-      dualR += dr; dualG += dg; night += n; actualI += ai; simI += si;
+      total += t;
+      pic += p;
+      sic += s;
+      dualR += dr;
+      dualG += dg;
+      night += n;
+      actualI += ai;
+      simI += si;
       landings += (lDay + lNight);
 
       if (t > 0) {
@@ -108,7 +135,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _hoursByClass = _sortMap(tempClass);
       _hoursByType = _sortMap(tempType);
       _hoursByEngine = _sortMap(tempEngine);
-      
+
       _totalHours = total;
       _picHours = pic;
       _sicHours = sic;
@@ -123,7 +150,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   Map<String, double> _sortMap(Map<String, double> map) {
-    var entries = map.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    var entries = map.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
     return Map.fromEntries(entries);
   }
 
@@ -142,7 +170,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ],
           ),
           Text(
-            value.toStringAsFixed(1), 
+            value.toStringAsFixed(1),
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
         ],
@@ -168,32 +196,55 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: ListView(
                 padding: const EdgeInsets.all(16),
                 children: [
-                  const Text("Flight Experience", style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
+                  const Text("Flight Experience",
+                      style:
+                          TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
                   const SizedBox(height: 16),
-                  
+
                   // --- TOP SUMMARY CARDS ---
                   Row(
                     children: [
-                      Expanded(child: _buildStatCard("Total Hours", _totalHours.toStringAsFixed(1), Icons.schedule, Colors.blueAccent)),
+                      Expanded(
+                          child: _buildStatCard(
+                              "Total Hours",
+                              _totalHours.toStringAsFixed(1),
+                              Icons.schedule,
+                              Colors.blueAccent)),
                       const SizedBox(width: 12),
-                      Expanded(child: _buildStatCard("PIC Hours", _picHours.toStringAsFixed(1), Icons.star, Colors.orangeAccent)),
+                      Expanded(
+                          child: _buildStatCard(
+                              "PIC Hours",
+                              _picHours.toStringAsFixed(1),
+                              Icons.star,
+                              Colors.orangeAccent)),
                       const SizedBox(width: 12),
-                      Expanded(child: _buildStatCard("Landings", _totalLandings.toString(), Icons.flight_land, Colors.green)),
+                      Expanded(
+                          child: _buildStatCard(
+                              "Landings",
+                              _totalLandings.toString(),
+                              Icons.flight_land,
+                              Colors.green)),
                     ],
                   ),
-                  
+
                   const SizedBox(height: 40),
-                  
+
                   // --- DYNAMIC CHART SECTION ---
                   if (_totalHours > 0) ...[
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Text("Time Breakdown", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                        const Text("Time Breakdown",
+                            style: TextStyle(
+                                fontSize: 18, fontWeight: FontWeight.bold)),
                         Row(
                           children: [
                             IconButton(
-                              icon: Icon(_isPieChart ? Icons.bar_chart : Icons.pie_chart, color: Colors.blueAccent),
+                              icon: Icon(
+                                  _isPieChart
+                                      ? Icons.bar_chart
+                                      : Icons.pie_chart,
+                                  color: Colors.blueAccent),
                               tooltip: 'Toggle Chart Type',
                               onPressed: () {
                                 setState(() {
@@ -203,7 +254,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             ),
                             const SizedBox(width: 8),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 12),
                               decoration: BoxDecoration(
                                 color: Colors.white10,
                                 borderRadius: BorderRadius.circular(8),
@@ -211,14 +263,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               child: DropdownButtonHideUnderline(
                                 child: DropdownButton<String>(
                                   value: _chartMode,
-                                  icon: const Icon(Icons.arrow_drop_down, color: Colors.blueAccent),
+                                  icon: const Icon(Icons.arrow_drop_down,
+                                      color: Colors.blueAccent),
                                   items: const [
-                                    DropdownMenuItem(value: 'Type', child: Text('By Model')),
-                                    DropdownMenuItem(value: 'Class', child: Text('By Class')),
-                                    DropdownMenuItem(value: 'Engine', child: Text('By Engine')),
+                                    DropdownMenuItem(
+                                        value: 'Type', child: Text('By Model')),
+                                    DropdownMenuItem(
+                                        value: 'Class',
+                                        child: Text('By Class')),
+                                    DropdownMenuItem(
+                                        value: 'Engine',
+                                        child: Text('By Engine')),
                                   ],
                                   onChanged: (val) {
-                                    if (val != null) setState(() => _chartMode = val);
+                                    if (val != null) {
+                                      setState(() => _chartMode = val);
+                                    }
                                   },
                                 ),
                               ),
@@ -228,10 +288,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ],
                     ),
                     const SizedBox(height: 24),
-                    
+
                     SizedBox(
                       height: 250,
-                      child: _isPieChart 
+                      child: _isPieChart
                           ? PieChart(
                               PieChartData(
                                 sectionsSpace: 4,
@@ -243,74 +303,90 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                     const SizedBox(height: 32),
                     _buildDynamicLegend(currentData),
-                    
+
                     const SizedBox(height: 40),
                     const Divider(),
                     const SizedBox(height: 24),
 
                     // --- DETAILED BREAKDOWNS ---
-                    const Text("Command Time", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    const Text("Command Time",
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: Colors.grey)),
                     const SizedBox(height: 8),
                     Card(
                       elevation: 2,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
                         child: Column(
                           children: [
-                            _buildStatRow("Pilot in Command (PIC)", _picHours, Icons.person, Colors.green),
+                            _buildStatRow("Pilot in Command (PIC)", _picHours,
+                                Icons.person, Colors.green),
                             const Divider(),
-                            _buildStatRow("Second in Command (SIC)", _sicHours, Icons.person_outline, Colors.lightGreen),
+                            _buildStatRow("Second in Command (SIC)", _sicHours,
+                                Icons.person_outline, Colors.lightGreen),
                           ],
                         ),
                       ),
                     ),
 
                     const SizedBox(height: 24),
-                    const Text("Training & Instruction", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    const Text("Training & Instruction",
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: Colors.grey)),
                     const SizedBox(height: 8),
                     Card(
                       elevation: 2,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
                         child: Column(
                           children: [
-                            _buildStatRow("Dual Received", _dualReceived, Icons.school, Colors.orange),
+                            _buildStatRow("Dual Received", _dualReceived,
+                                Icons.school, Colors.orange),
                             const Divider(),
-                            _buildStatRow("Dual Given", _dualGiven, Icons.history_edu, Colors.deepOrange),
+                            _buildStatRow("Dual Given", _dualGiven,
+                                Icons.history_edu, Colors.deepOrange),
                           ],
                         ),
                       ),
                     ),
 
                     const SizedBox(height: 24),
-                    const Text("Conditions", style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey)),
+                    const Text("Conditions",
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: Colors.grey)),
                     const SizedBox(height: 8),
                     Card(
                       elevation: 2,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                       child: Padding(
                         padding: const EdgeInsets.all(16.0),
                         child: Column(
                           children: [
-                            _buildStatRow("Night Time", _nightHours, Icons.nights_stay, Colors.indigoAccent),
+                            _buildStatRow("Night Time", _nightHours,
+                                Icons.nights_stay, Colors.indigoAccent),
                             const Divider(),
-                            _buildStatRow("Actual Instrument", _actualInst, Icons.cloud, Colors.grey),
+                            _buildStatRow("Actual Instrument", _actualInst,
+                                Icons.cloud, Colors.grey),
                             const Divider(),
-                            _buildStatRow("Simulated Instrument", _simInst, Icons.visibility_off, Colors.blueGrey),
+                            _buildStatRow("Simulated Instrument", _simInst,
+                                Icons.visibility_off, Colors.blueGrey),
                           ],
                         ),
                       ),
                     ),
-                    
+
                     const SizedBox(height: 40), // Bottom padding
-                    
                   ] else ...[
                     const Center(
                       child: Padding(
                         padding: EdgeInsets.only(top: 40.0),
-                        child: Text("Log some flights to see your analytics!", style: TextStyle(color: Colors.grey, fontSize: 16)),
+                        child: Text("Log some flights to see your analytics!",
+                            style: TextStyle(color: Colors.grey, fontSize: 16)),
                       ),
                     )
                   ]
@@ -322,7 +398,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // --- UI HELPER WIDGETS ---
 
-  Widget _buildStatCard(String title, String value, IconData icon, Color color) {
+  Widget _buildStatCard(
+      String title, String value, IconData icon, Color color) {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
       decoration: BoxDecoration(
@@ -334,15 +411,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
         children: [
           Icon(icon, color: color, size: 28),
           const SizedBox(height: 8),
-          Text(value, style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: color)),
+          Text(value,
+              style: TextStyle(
+                  fontSize: 24, fontWeight: FontWeight.bold, color: color)),
           const SizedBox(height: 4),
-          Text(title, style: const TextStyle(fontSize: 12, color: Colors.grey), textAlign: TextAlign.center),
+          Text(title,
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+              textAlign: TextAlign.center),
         ],
       ),
     );
   }
 
-  List<PieChartSectionData> _buildPieChartSections(Map<String, double> currentData) {
+  List<PieChartSectionData> _buildPieChartSections(
+      Map<String, double> currentData) {
     if (currentData.isEmpty) return [];
 
     double totalTracked = currentData.values.fold(0, (sum, val) => sum + val);
@@ -355,18 +437,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
       if (value > 0) {
         Color sliceColor = _chartColors[colorIndex % _chartColors.length];
         double percentage = (value / totalTracked) * 100;
-        
-        String titleText = percentage > 4 ? '${percentage.toStringAsFixed(0)}%' : '';
 
-        sections.add(
-          PieChartSectionData(
-            color: sliceColor,
-            value: value,
-            title: titleText,
-            radius: 60,
-            titleStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
-          )
-        );
+        String titleText =
+            percentage > 4 ? '${percentage.toStringAsFixed(0)}%' : '';
+
+        sections.add(PieChartSectionData(
+          color: sliceColor,
+          value: value,
+          title: titleText,
+          radius: 60,
+          titleStyle: const TextStyle(
+              fontSize: 14, fontWeight: FontWeight.bold, color: Colors.white),
+        ));
         colorIndex++;
       }
     });
@@ -391,8 +473,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
               BarChartRodData(
                 toY: value,
                 color: _chartColors[colorIndex % _chartColors.length],
-                width: 20, 
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+                width: 20,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(6)),
               )
             ],
           ),
@@ -413,8 +496,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
             gridData: const FlGridData(show: true, drawVerticalLine: false),
             borderData: FlBorderData(show: false),
             titlesData: FlTitlesData(
-              topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
-              rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+              topTitles:
+                  const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+              rightTitles:
+                  const AxisTitles(sideTitles: SideTitles(showTitles: false)),
               leftTitles: AxisTitles(
                 sideTitles: SideTitles(
                   showTitles: true,
@@ -423,7 +508,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     if (value == value.toInt()) {
                       return Padding(
                         padding: const EdgeInsets.only(right: 8.0),
-                        child: Text(value.toInt().toString(), style: const TextStyle(fontSize: 10, color: Colors.grey)),
+                        child: Text(value.toInt().toString(),
+                            style: const TextStyle(
+                                fontSize: 10, color: Colors.grey)),
                       );
                     }
                     return const SizedBox.shrink();
@@ -441,7 +528,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       if (text.length > 7) text = '${text.substring(0, 6)}..';
                       return Padding(
                         padding: const EdgeInsets.only(top: 8.0),
-                        child: Text(text, style: const TextStyle(fontSize: 10, color: Colors.white70)),
+                        child: Text(text,
+                            style: const TextStyle(
+                                fontSize: 10, color: Colors.white70)),
                       );
                     }
                     return const SizedBox.shrink();
@@ -457,7 +546,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   Widget _buildDynamicLegend(Map<String, double> currentData) {
     int colorIndex = 0;
-    
+
     return Wrap(
       spacing: 16,
       runSpacing: 12,
@@ -468,12 +557,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
         return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(width: 12, height: 12, decoration: BoxDecoration(shape: BoxShape.circle, color: c)),
+            Container(
+                width: 12,
+                height: 12,
+                decoration: BoxDecoration(shape: BoxShape.circle, color: c)),
             const SizedBox(width: 6),
-            Text(
-              "${entry.key} (${entry.value.toStringAsFixed(1)}h)", 
-              style: const TextStyle(fontSize: 12, color: Colors.grey)
-            ),
+            Text("${entry.key} (${entry.value.toStringAsFixed(1)}h)",
+                style: const TextStyle(fontSize: 12, color: Colors.grey)),
           ],
         );
       }).toList(),

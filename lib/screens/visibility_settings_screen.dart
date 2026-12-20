@@ -1,11 +1,12 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../managers/visibility_manager.dart';
 
 class VisibilitySettingsScreen extends StatefulWidget {
   const VisibilitySettingsScreen({super.key});
 
   @override
-  State<VisibilitySettingsScreen> createState() => _VisibilitySettingsScreenState();
+  State<VisibilitySettingsScreen> createState() =>
+      _VisibilitySettingsScreenState();
 }
 
 class _VisibilitySettingsScreenState extends State<VisibilitySettingsScreen> {
@@ -78,10 +79,11 @@ class _VisibilitySettingsScreenState extends State<VisibilitySettingsScreen> {
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-            physics: const ClampingScrollPhysics(),
+              physics: const ClampingScrollPhysics(),
               children: _allAvailableFields.entries.map((category) {
                 return ExpansionTile(
-                  title: Text(category.key, style: const TextStyle(fontWeight: FontWeight.bold)),
+                  title: Text(category.key,
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
                   initiallyExpanded: true,
                   children: category.value.entries.map((field) {
                     final key = field.key;
