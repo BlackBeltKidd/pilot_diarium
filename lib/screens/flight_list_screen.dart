@@ -1,14 +1,22 @@
+import 'dart:convert';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
+import '../core/currency_and_audit.dart';
+import '../core/flight_time.dart';
+import '../crypto/audit_chain_service.dart';
 import '../database/database_helper.dart';
 import '../main.dart';
-import 'settings_screen.dart';
 import 'add_flight_screen.dart';
-import 'flight_detail_screen.dart';
 import 'aircraft_hangar_screen.dart';
 import 'dashboard_screen.dart';
+import 'flight_detail_screen.dart';
+import 'settings_screen.dart';
+
+typedef FlightRow = Map<String, dynamic>;
+typedef FlightList = List<FlightRow>;
+typedef FlightGroupMap = Map<String, FlightList>;
 
 class FlightListScreen extends StatefulWidget {
   const FlightListScreen({super.key});
@@ -18,12 +26,14 @@ class FlightListScreen extends StatefulWidget {
 }
 
 class _FlightListScreenState extends State<FlightListScreen> {
-  List<Map<String, dynamic>> _allFlights = [];
-  List<Map<String, dynamic>> _filteredFlights = [];
+  FlightList _allFlights = [];
+  FlightList _filteredFlights = [];
   bool _isLoading = true;
+  bool _onlyNeedsReview = false;
+  int _needsReviewCount = 0;
   String medicalExpStr = '';
   String bfrExpStr = '';
-  double _totalHours = 0.0;
+  int _totalMinutes = 0;
   String _logbookName = "Pilot's Diarium";
 
   final TextEditingController _searchController = TextEditingController();
@@ -37,10 +47,24 @@ class _FlightListScreenState extends State<FlightListScreen> {
     super.dispose();
   }
 
-  double _asDouble(dynamic val) =>
-      double.tryParse(val?.toString() ?? '0') ?? 0.0;
-
   int _asInt(dynamic val) => int.tryParse(val?.toString() ?? '0') ?? 0;
+
+  int _flightMinutes(FlightRow f) {
+    if (f['totalTimeMin'] != null) {
+      return int.tryParse(f['totalTimeMin'].toString()) ?? 0;
+    }
+    return FlightTime.parseToMinutes(f['totalTime']);
+  }
+
+  List<dynamic> _parseAuditWarnings(FlightRow f) {
+    final raw = f['auditWarningsJson']?.toString().trim() ?? '';
+    if (raw.isEmpty || raw == '[]') return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) return decoded;
+    } catch (_) {}
+    return const [];
+  }
 
   // ==========================================
   // SMART COMPLIANCE LOGIC & LOADERS
@@ -82,108 +106,118 @@ class _FlightListScreenState extends State<FlightListScreen> {
     await showDialog(
       context: context,
       builder: (context) {
-        return StatefulBuilder(builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Medical Certificate'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "When was your FAA Medical Exam?",
-                  style: TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.calendar_today, size: 18),
-                    label: Text(
-                      selectedExamDate == null
-                          ? "Select Exam Date"
-                          : DateFormat('MMM dd, yyyy')
-                              .format(selectedExamDate!),
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Medical Certificate'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'When was your FAA Medical Exam?',
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.calendar_today, size: 18),
+                      label: Text(
+                        selectedExamDate == null
+                            ? 'Select Exam Date'
+                            : DateFormat('MMM dd, yyyy')
+                                .format(selectedExamDate!),
+                      ),
+                      onPressed: () async {
+                        final DateTime? picked = await showDatePicker(
+                          context: context,
+                          initialDate: DateTime.now(),
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime.now(),
+                        );
+                        if (picked != null) {
+                          setDialogState(() => selectedExamDate = picked);
+                        }
+                      },
                     ),
-                    onPressed: () async {
-                      final DateTime? picked = await showDatePicker(
-                        context: context,
-                        initialDate: DateTime.now(),
-                        firstDate: DateTime(2000),
-                        lastDate: DateTime.now(),
-                      );
-                      if (picked != null) {
-                        setDialogState(() => selectedExamDate = picked);
+                  ),
+                  const SizedBox(height: 16),
+                  DropdownButtonFormField<int>(
+                    decoration: const InputDecoration(
+                      labelText: 'Medical Class',
+                      border: OutlineInputBorder(),
+                    ),
+                    initialValue: selectedClass,
+                    items: const [
+                      DropdownMenuItem(value: 1, child: Text('1st Class')),
+                      DropdownMenuItem(value: 2, child: Text('2nd Class')),
+                      DropdownMenuItem(value: 3, child: Text('3rd Class')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) {
+                        setDialogState(() => selectedClass = val);
                       }
                     },
                   ),
-                ),
-                const SizedBox(height: 16),
-                DropdownButtonFormField<int>(
-                  decoration: const InputDecoration(
-                    labelText: 'Medical Class',
-                    border: OutlineInputBorder(),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Age at time of exam:',
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
                   ),
-                  initialValue: selectedClass,
-                  items: const [
-                    DropdownMenuItem(value: 1, child: Text('1st Class')),
-                    DropdownMenuItem(value: 2, child: Text('2nd Class')),
-                    DropdownMenuItem(value: 3, child: Text('3rd Class')),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) setDialogState(() => selectedClass = val);
-                  },
+                  const SizedBox(height: 8),
+                  SegmentedButton<bool>(
+                    segments: const [
+                      ButtonSegment<bool>(
+                        value: false,
+                        label: Text('Under 40'),
+                      ),
+                      ButtonSegment<bool>(
+                        value: true,
+                        label: Text('Over 40'),
+                      ),
+                    ],
+                    selected: {isOver40},
+                    onSelectionChanged: (Set<bool> newSelection) {
+                      setDialogState(() {
+                        isOver40 = newSelection.first;
+                      });
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
                 ),
-                const SizedBox(height: 16),
-                const Text(
-                  "Age at time of exam:",
-                  style: TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment<bool>(value: false, label: Text('Under 40')),
-                    ButtonSegment<bool>(value: true, label: Text('Over 40')),
-                  ],
-                  selected: {isOver40},
-                  onSelectionChanged: (Set<bool> newSelection) {
-                    setDialogState(() {
-                      isOver40 = newSelection.first;
-                    });
-                  },
+                ElevatedButton(
+                  onPressed: selectedExamDate == null
+                      ? null
+                      : () async {
+                          final expirationDate = calculateMedicalExpiration(
+                            selectedExamDate!,
+                            selectedClass,
+                            isOver40,
+                          );
+                          final formattedExp =
+                              DateFormat('yyyy-MM-dd').format(expirationDate);
+
+                          await prefs.setString('medical_exp', formattedExp);
+                          if (mounted) {
+                            setState(() {
+                              medicalExpStr = formattedExp;
+                            });
+                          }
+
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                  child: const Text('Calculate & Save'),
                 ),
               ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: selectedExamDate == null
-                    ? null
-                    : () async {
-                        DateTime expirationDate = calculateMedicalExpiration(
-                          selectedExamDate!,
-                          selectedClass,
-                          isOver40,
-                        );
-                        String formattedExp =
-                            DateFormat('yyyy-MM-dd').format(expirationDate);
-
-                        await prefs.setString('medical_exp', formattedExp);
-                        if (mounted) {
-                          setState(() {
-                            medicalExpStr = formattedExp;
-                          });
-                        }
-
-                        if (context.mounted) Navigator.pop(context);
-                      },
-                child: const Text('Calculate & Save'),
-              ),
-            ],
-          );
-        });
+            );
+          },
+        );
       },
     );
   }
@@ -197,78 +231,81 @@ class _FlightListScreenState extends State<FlightListScreen> {
     await showDialog(
       context: context,
       builder: (context) {
-        return StatefulBuilder(builder: (context, setDialogState) {
-          return AlertDialog(
-            title: const Text('Flight Review (BFR)'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  "When did you complete your last Flight Review?",
-                  style: TextStyle(color: Colors.grey, fontSize: 12),
-                ),
-                const SizedBox(height: 8),
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.calendar_today, size: 18),
-                    label: Text(
-                      selectedBfrDate == null
-                          ? "Select Endorsement Date"
-                          : DateFormat('MMM dd, yyyy').format(selectedBfrDate!),
-                    ),
-                    onPressed: () async {
-                      final DateTime? picked = await showDatePicker(
-                        context: context,
-                        initialDate: DateTime.now(),
-                        firstDate: DateTime(2000),
-                        lastDate: DateTime.now(),
-                      );
-                      if (picked != null) {
-                        setDialogState(() => selectedBfrDate = picked);
-                      }
-                    },
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: const Text('Flight Review (BFR)'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'When did you complete your last Flight Review?',
+                    style: TextStyle(color: Colors.grey, fontSize: 12),
                   ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.calendar_today, size: 18),
+                      label: Text(
+                        selectedBfrDate == null
+                            ? 'Select Endorsement Date'
+                            : DateFormat('MMM dd, yyyy')
+                                .format(selectedBfrDate!),
+                      ),
+                      onPressed: () async {
+                        final DateTime? picked = await showDatePicker(
+                          context: context,
+                          initialDate: DateTime.now(),
+                          firstDate: DateTime(2000),
+                          lastDate: DateTime.now(),
+                        );
+                        if (picked != null) {
+                          setDialogState(() => selectedBfrDate = picked);
+                        }
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'The app will automatically calculate 24 calendar months.',
+                    style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
                 ),
-                const SizedBox(height: 12),
-                const Text(
-                  "The app will automatically calculate 24 calendar months.",
-                  style: TextStyle(fontSize: 11, fontStyle: FontStyle.italic),
+                ElevatedButton(
+                  onPressed: selectedBfrDate == null
+                      ? null
+                      : () async {
+                          final expirationDate = DateTime(
+                            selectedBfrDate!.year,
+                            selectedBfrDate!.month + 24 + 1,
+                            0,
+                          );
+                          final formattedExp =
+                              DateFormat('yyyy-MM-dd').format(expirationDate);
+
+                          await prefs.setString('bfr_exp', formattedExp);
+                          if (mounted) {
+                            setState(() {
+                              bfrExpStr = formattedExp;
+                            });
+                          }
+
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                  child: const Text('Calculate & Save'),
                 ),
               ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                onPressed: selectedBfrDate == null
-                    ? null
-                    : () async {
-                        DateTime expirationDate = DateTime(
-                          selectedBfrDate!.year,
-                          selectedBfrDate!.month + 24 + 1,
-                          0,
-                        );
-                        String formattedExp =
-                            DateFormat('yyyy-MM-dd').format(expirationDate);
-
-                        await prefs.setString('bfr_exp', formattedExp);
-                        if (mounted) {
-                          setState(() {
-                            bfrExpStr = formattedExp;
-                          });
-                        }
-
-                        if (context.mounted) Navigator.pop(context);
-                      },
-                child: const Text('Calculate & Save'),
-              ),
-            ],
-          );
-        });
+            );
+          },
+        );
       },
     );
   }
@@ -292,23 +329,35 @@ class _FlightListScreenState extends State<FlightListScreen> {
   Future<void> _loadFlights() async {
     setState(() => _isLoading = true);
     final flights = await DatabaseHelper.instance.getAllFlightsRaw();
-    double hours = 0.0;
-    for (var f in flights) {
-      hours += _asDouble(f['totalTime']);
+    int totalMin = 0;
+    int flagged = 0;
+
+    for (final f in flights) {
+      totalMin += _flightMinutes(f);
+      if (_parseAuditWarnings(f).isNotEmpty) {
+        flagged++;
+      }
     }
+
     if (!mounted) return;
     setState(() {
       _allFlights = flights;
-      _filteredFlights = flights;
-      _totalHours = hours;
+      _totalMinutes = totalMin;
+      _needsReviewCount = flagged;
+      if (flagged == 0) _onlyNeedsReview = false;
       _isLoading = false;
     });
     _runFilter();
   }
 
   void _runFilter() {
-    List<Map<String, dynamic>> results = _allFlights;
-    String enteredKeyword = _searchController.text.toLowerCase();
+    FlightList results = _allFlights;
+    final enteredKeyword = _searchController.text.toLowerCase();
+
+    if (_onlyNeedsReview) {
+      results =
+          results.where((f) => _parseAuditWarnings(f).isNotEmpty).toList();
+    }
 
     if (enteredKeyword.isNotEmpty) {
       results = results.where((flight) {
@@ -323,7 +372,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
     if (_selectedSearchDate != null) {
       results = results.where((flight) {
-        DateTime flightDate =
+        final flightDate =
             DateTime.tryParse(flight['date'].toString()) ?? DateTime(1900);
         return flightDate.year == _selectedSearchDate!.year &&
             flightDate.month == _selectedSearchDate!.month &&
@@ -332,6 +381,72 @@ class _FlightListScreenState extends State<FlightListScreen> {
     }
 
     setState(() => _filteredFlights = results);
+  }
+
+  void _showAuditFindingsDialog(FlightRow flight, List<dynamic> warnings) {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            const Icon(Icons.fact_check, color: Colors.amberAccent),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Audit Flags: ${flight['departure']} ➔ ${flight['arrival']}',
+                style: const TextStyle(fontSize: 16),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: warnings.map((item) {
+            final isError =
+                (item is Map ? item['severity'] : null)?.toString() == 'error';
+            final msg =
+                (item is Map ? item['message'] : item)?.toString() ?? '';
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    isError ? Icons.error_outline : Icons.warning_amber_rounded,
+                    color: isError ? Colors.redAccent : Colors.amberAccent,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(msg, style: const TextStyle(fontSize: 13)),
+                  ),
+                ],
+              ),
+            );
+          }).toList(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final changed = await Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => AddFlightScreen(existingFlight: flight),
+                ),
+              );
+              if (changed == true) _loadFlights();
+            },
+            child: const Text('Fix Flight'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _openFlightCalendar() {
@@ -346,60 +461,65 @@ class _FlightListScreenState extends State<FlightListScreen> {
     showDialog(
       context: context,
       builder: (context) {
-        return StatefulBuilder(builder: (context, setDialogState) {
-          return AlertDialog(
-            contentPadding: const EdgeInsets.all(8),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-            content: SizedBox(
-              width: double.maxFinite,
-              child: TableCalendar(
-                firstDay: DateTime(1900),
-                lastDay: DateTime(2100),
-                focusedDay: focusedDay,
-                selectedDayPredicate: (day) => isSameDay(selectedDay, day),
-                onDaySelected: (selected, focused) {
-                  setDialogState(() {
-                    selectedDay = selected;
-                    focusedDay = focused;
-                  });
-                  Future.delayed(const Duration(milliseconds: 150), () {
-                    if (context.mounted) Navigator.pop(context, selected);
-                  });
-                },
-                eventLoader: (day) {
-                  final normalizedDay = DateTime(day.year, day.month, day.day);
-                  return flightDates.contains(normalizedDay) ? ['flight'] : [];
-                },
-                calendarStyle: const CalendarStyle(
-                  todayDecoration: BoxDecoration(
-                    color: Colors.white24,
-                    shape: BoxShape.circle,
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              contentPadding: const EdgeInsets.all(8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+              ),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: TableCalendar(
+                  firstDay: DateTime(1900),
+                  lastDay: DateTime(2100),
+                  focusedDay: focusedDay,
+                  selectedDayPredicate: (day) => isSameDay(selectedDay, day),
+                  onDaySelected: (selected, focused) {
+                    setDialogState(() {
+                      selectedDay = selected;
+                      focusedDay = focused;
+                    });
+                    Future.delayed(const Duration(milliseconds: 150), () {
+                      if (context.mounted) Navigator.pop(context, selected);
+                    });
+                  },
+                  eventLoader: (day) {
+                    final normalizedDay =
+                        DateTime(day.year, day.month, day.day);
+                    return flightDates.contains(normalizedDay)
+                        ? ['flight']
+                        : [];
+                  },
+                  calendarStyle: const CalendarStyle(
+                    todayDecoration: BoxDecoration(
+                      color: Colors.white24,
+                      shape: BoxShape.circle,
+                    ),
+                    selectedDecoration: BoxDecoration(
+                      color: Colors.blueAccent,
+                      shape: BoxShape.circle,
+                    ),
+                    markerDecoration: BoxDecoration(
+                      color: Colors.orangeAccent,
+                      shape: BoxShape.circle,
+                    ),
                   ),
-                  selectedDecoration: BoxDecoration(
-                    color: Colors.blueAccent,
-                    shape: BoxShape.circle,
-                  ),
-                  markerDecoration: BoxDecoration(
-                    color: Colors.orangeAccent,
-                    shape: BoxShape.circle,
+                  headerStyle: const HeaderStyle(
+                    formatButtonVisible: false,
+                    titleCentered: true,
                   ),
                 ),
-                headerStyle: const HeaderStyle(
-                  formatButtonVisible: false,
-                  titleCentered: true,
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
                 ),
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Cancel'),
-              ),
-            ],
-          );
-        });
+              ],
+            );
+          },
+        );
       },
     ).then((result) {
       if (result != null && result is DateTime) {
@@ -411,12 +531,13 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final totalDec = FlightTime.formatTotalDecimal([_totalMinutes]);
+    final totalHm = FlightTime.formatHHMM(_totalMinutes);
+
     return Scaffold(
       appBar: AppBar(
         title: GestureDetector(
-          onTap: () {
-            _showStatsDialog();
-          },
+          onTap: _showStatsDialog,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -480,7 +601,6 @@ class _FlightListScreenState extends State<FlightListScreen> {
                   builder: (context) => const SettingsScreen(),
                 ),
               );
-
               _loadLogbookName();
               _loadFlights();
             },
@@ -497,16 +617,60 @@ class _FlightListScreenState extends State<FlightListScreen> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceAround,
                     children: [
-                      _buildStat("Flights", _allFlights.length.toString()),
-                      _buildStat("Total Hours", _totalHours.toStringAsFixed(1)),
+                      _buildStat('Flights', _allFlights.length.toString()),
+                      _buildStat('Total Hours', totalDec, subValue: totalHm),
                     ],
                   ),
                 ),
+                if (_needsReviewCount > 0)
+                  InkWell(
+                    onTap: () {
+                      setState(() => _onlyNeedsReview = !_onlyNeedsReview);
+                      _runFilter();
+                    },
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      color: _onlyNeedsReview
+                          ? Colors.amber.withValues(alpha: 0.28)
+                          : Colors.amber.withValues(alpha: 0.14),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.fact_check_outlined,
+                            color: Colors.amberAccent,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              _onlyNeedsReview
+                                  ? 'Showing $_needsReviewCount flight(s) needing review (tap to show all)'
+                                  : '$_needsReviewCount flight(s) flagged by Audit Engine • Tap to review',
+                              style: const TextStyle(
+                                color: Colors.amberAccent,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            _onlyNeedsReview ? Icons.close : Icons.filter_list,
+                            color: Colors.amberAccent,
+                            size: 18,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 Padding(
                   padding: const EdgeInsets.all(8.0),
                   child: TextField(
                     controller: _searchController,
-                    onChanged: (value) => _runFilter(),
+                    onChanged: (_) => _runFilter(),
                     decoration: InputDecoration(
                       labelText: _selectedSearchDate != null
                           ? 'Showing flights for ${_selectedSearchDate!.toString().split(' ')[0]}'
@@ -543,7 +707,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 _allFlights.isEmpty
                     ? const Expanded(
                         child: Center(
-                          child: Text("No flights found. Tap the add icon!"),
+                          child: Text('No flights found. Tap the add icon!'),
                         ),
                       )
                     : Expanded(
@@ -580,20 +744,22 @@ class _FlightListScreenState extends State<FlightListScreen> {
     );
   }
 
-  // --- THE EXPANDED AM I LEGAL DASHBOARD ---
+  // --- THE EXPANDED AM I LEGAL & AUDIT DASHBOARD ---
   Future<void> _showStatsDialog() async {
     final prefs = await SharedPreferences.getInstance();
+    AuditChainVerification chainStatus =
+        await DatabaseHelper.instance.verifyAuditChain();
 
-    Map<String, List<Map<String, dynamic>>> flightsByType = {};
-    for (var f in _allFlights) {
+    final FlightGroupMap flightsByType = {};
+    for (final f in _allFlights) {
       String type = f['aircraftType']?.toString().trim() ?? 'Unknown';
       if (type.isEmpty) type = 'Unknown';
       flightsByType.putIfAbsent(type, () => []).add(f);
     }
 
-    Map<String, List<Map<String, dynamic>>> flightsByAirport = {};
-    for (var f in _allFlights) {
-      Set<String> places = {};
+    final FlightGroupMap flightsByAirport = {};
+    for (final f in _allFlights) {
+      final Set<String> places = {};
       if (f['departure']?.toString().isNotEmpty == true) {
         places.add(f['departure'].toString().toUpperCase());
       }
@@ -601,59 +767,43 @@ class _FlightListScreenState extends State<FlightListScreen> {
         places.add(f['arrival'].toString().toUpperCase());
       }
 
-      String route = f['route']?.toString() ?? '';
+      final route = f['route']?.toString() ?? '';
       if (route.isNotEmpty) {
-        route.split(RegExp(r'[\s,\-]+')).forEach((r) {
+        for (final r in route.split(RegExp(r'[\s,\-]+'))) {
           if (r.trim().isNotEmpty) places.add(r.trim().toUpperCase());
-        });
+        }
       }
-      for (var p in places) {
+      for (final p in places) {
         flightsByAirport.putIfAbsent(p, () => []).add(f);
       }
     }
 
     final now = DateTime.now();
-    double hours7 = 0.0,
-        hours30 = 0.0,
-        hours90 = 0.0,
-        hours180 = 0.0,
-        hours365 = 0.0;
+    int min7 = 0, min30 = 0, min90 = 0, min180 = 0, min365 = 0;
     int dayLdg90 = 0;
     int nightLdg90 = 0;
-    int approaches180 = 0;
-    int holds180 = 0;
 
-    for (var f in _allFlights) {
-      DateTime date = DateTime.tryParse(f['date'].toString()) ?? DateTime(1900);
-      int daysAgo = now.difference(date).inDays;
+    for (final f in _allFlights) {
+      final date = DateTime.tryParse(f['date'].toString()) ?? DateTime(1900);
+      final daysAgo = now.difference(date).inDays;
       if (daysAgo < 0) continue;
 
-      double time = _asDouble(f['totalTime']);
-
-      if (daysAgo <= 7) hours7 += time;
-      if (daysAgo <= 30) hours30 += time;
+      final mins = _flightMinutes(f);
+      if (daysAgo <= 7) min7 += mins;
+      if (daysAgo <= 30) min30 += mins;
       if (daysAgo <= 90) {
-        hours90 += time;
+        min90 += mins;
         dayLdg90 += _asInt(f['dayLandings']);
         nightLdg90 += _asInt(f['nightLandings']);
       }
-      if (daysAgo <= 180) {
-        hours180 += time;
-        if (f['approach1']?.toString().trim().isNotEmpty == true) {
-          approaches180++;
-        }
-        if (f['approach2']?.toString().trim().isNotEmpty == true) {
-          approaches180++;
-        }
-        if (f['approach3']?.toString().trim().isNotEmpty == true) {
-          approaches180++;
-        }
-        holds180 += _asInt(f['holds']);
-      }
-      if (daysAgo <= 365) hours365 += time;
+      if (daysAgo <= 180) min180 += mins;
+      if (daysAgo <= 365) min365 += mins;
     }
 
-    bool isStudent = prefs.getBool('is_student') ?? false;
+    final IfrCurrencyResult ifrResult =
+        RegulatoryEngine.evaluateFaaIfrCurrency(_allFlights);
+
+    final bool isStudent = prefs.getBool('is_student') ?? false;
     bool showSoloWidget = false;
     bool hasActiveSolo = false;
     int soloDaysLeft = 0;
@@ -673,20 +823,20 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
       if (result.isNotEmpty) {
         try {
-          DateTime sigDate = DateTime.parse(result.first['date'].toString());
-          int daysPassed = DateTime.now().difference(sigDate).inDays;
+          final sigDate = DateTime.parse(result.first['date'].toString());
+          final daysPassed = DateTime.now().difference(sigDate).inDays;
           soloDaysLeft = 90 - daysPassed;
           if (soloDaysLeft > 0) hasActiveSolo = true;
         } catch (_) {}
       }
-      if (hasActiveSolo || _totalHours < 100) {
+      if (hasActiveSolo || _totalMinutes < 6000) {
         showSoloWidget = true;
       }
     }
 
-    var sortedTypes = flightsByType.entries.toList()
+    final sortedTypes = flightsByType.entries.toList()
       ..sort((a, b) => b.value.length.compareTo(a.value.length));
-    var sortedAirports = flightsByAirport.entries.toList()
+    final sortedAirports = flightsByAirport.entries.toList()
       ..sort((a, b) => b.value.length.compareTo(a.value.length));
 
     if (!mounted) return;
@@ -694,48 +844,91 @@ class _FlightListScreenState extends State<FlightListScreen> {
     showDialog(
       context: context,
       builder: (context) {
-        return StatefulBuilder(builder: (context, setDialogState) {
-          return AlertDialog(
-            title: Text("$_logbookName Stats"),
-            contentPadding: const EdgeInsets.only(top: 12),
-            content: SizedBox(
-              width: double.maxFinite,
-              height: 550,
-              child: DefaultTabController(
-                length: 4,
-                initialIndex: 1,
-                child: Column(
-                  children: [
-                    const TabBar(
-                      enableFeedback: false,
-                      isScrollable: true,
-                      tabs: [
-                        Tab(text: "Recent"),
-                        Tab(text: "Am I Legal?"),
-                        Tab(text: "Aircraft"),
-                        Tab(text: "Airports")
-                      ],
-                    ),
-                    Expanded(
-                      child: TabBarView(
-                        children: [
-                          // --- TAB 1: RECENT HOURS ---
-                          ListView(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            children: [
-                              _buildRecentTile("Last 7 Days", hours7),
-                              _buildRecentTile("Last 30 Days", hours30),
-                              _buildRecentTile("Last 90 Days", hours90),
-                              _buildRecentTile("Last 6 Months", hours180),
-                              _buildRecentTile("Last 12 Months", hours365),
-                            ],
-                          ),
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              title: Text('$_logbookName Stats'),
+              contentPadding: const EdgeInsets.only(top: 12),
+              content: SizedBox(
+                width: double.maxFinite,
+                height: 560,
+                child: DefaultTabController(
+                  length: 4,
+                  initialIndex: 1,
+                  child: Column(
+                    children: [
+                      const TabBar(
+                        enableFeedback: false,
+                        isScrollable: true,
+                        tabs: [
+                          Tab(text: 'Recent'),
+                          Tab(text: 'Am I Legal?'),
+                          Tab(text: 'Aircraft'),
+                          Tab(text: 'Airports'),
+                        ],
+                      ),
+                      Expanded(
+                        child: TabBarView(
+                          children: [
+                            // --- TAB 1: RECENT HOURS (EXACT MINUTES) ---
+                            ListView(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              children: [
+                                _buildRecentTile('Last 7 Days', min7),
+                                _buildRecentTile('Last 30 Days', min30),
+                                _buildRecentTile('Last 90 Days', min90),
+                                _buildRecentTile('Last 6 Months', min180),
+                                _buildRecentTile('Last 12 Months', min365),
+                              ],
+                            ),
 
-                          // --- TAB 2: AM I LEGAL? ---
-                          ListView(
-                            padding: const EdgeInsets.symmetric(vertical: 8),
-                            children: [
-                              if (showSoloWidget) ...[
+                            // --- TAB 2: AM I LEGAL? ---
+                            ListView(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              children: [
+                                if (showSoloWidget) ...[
+                                  const Padding(
+                                    padding: EdgeInsets.only(
+                                      left: 16,
+                                      top: 8,
+                                      bottom: 8,
+                                    ),
+                                    child: Text(
+                                      'Student Solo Privileges',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.blueAccent,
+                                      ),
+                                    ),
+                                  ),
+                                  ListTile(
+                                    leading: Icon(
+                                      hasActiveSolo
+                                          ? Icons.check_circle
+                                          : Icons.warning_amber_rounded,
+                                      color: hasActiveSolo
+                                          ? Colors.green
+                                          : Colors.redAccent,
+                                      size: 32,
+                                    ),
+                                    title:
+                                        const Text('90-Day Solo Endorsement'),
+                                    subtitle: Text(
+                                      hasActiveSolo
+                                          ? 'Active: $soloDaysLeft Days Remaining'
+                                          : 'EXPIRED OR MISSING (See Wallet)',
+                                      style: TextStyle(
+                                        color: hasActiveSolo
+                                            ? Colors.grey
+                                            : Colors.redAccent,
+                                        fontWeight: hasActiveSolo
+                                            ? FontWeight.normal
+                                            : FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  const Divider(),
+                                ],
                                 const Padding(
                                   padding: EdgeInsets.only(
                                     left: 16,
@@ -743,241 +936,426 @@ class _FlightListScreenState extends State<FlightListScreen> {
                                     bottom: 8,
                                   ),
                                   child: Text(
-                                    "Student Solo Privileges",
+                                    'Certifications & Reviews',
                                     style: TextStyle(
                                       fontWeight: FontWeight.bold,
                                       color: Colors.blueAccent,
                                     ),
                                   ),
                                 ),
-                                ListTile(
-                                  leading: Icon(
-                                    hasActiveSolo
-                                        ? Icons.check_circle
-                                        : Icons.warning_amber_rounded,
-                                    color: hasActiveSolo
-                                        ? Colors.green
-                                        : Colors.redAccent,
-                                    size: 32,
-                                  ),
-                                  title: const Text("90-Day Solo Endorsement"),
-                                  subtitle: Text(
-                                    hasActiveSolo
-                                        ? "Active: $soloDaysLeft Days Remaining"
-                                        : "EXPIRED OR MISSING (See Wallet)",
-                                    style: TextStyle(
-                                      color: hasActiveSolo
-                                          ? Colors.grey
-                                          : Colors.redAccent,
-                                      fontWeight: hasActiveSolo
-                                          ? FontWeight.normal
-                                          : FontWeight.bold,
-                                    ),
-                                  ),
+                                _buildExpirationTile(
+                                  'Medical Certificate',
+                                  'Tap to set Exam Date',
+                                  medicalExpStr,
+                                  () async {
+                                    await _showSmartMedicalDialog();
+                                    setDialogState(() {});
+                                  },
+                                ),
+                                _buildExpirationTile(
+                                  'Flight Review',
+                                  'FAR 61.56 (24 Calendar Months)',
+                                  bfrExpStr,
+                                  () async {
+                                    await _showSmartBfrDialog();
+                                    setDialogState(() {});
+                                  },
                                 ),
                                 const Divider(),
+                                const Padding(
+                                  padding: EdgeInsets.only(
+                                    left: 16,
+                                    top: 8,
+                                    bottom: 8,
+                                  ),
+                                  child: Text(
+                                    'Recent Flight Experience (FAR 61.57)',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blueAccent,
+                                    ),
+                                  ),
+                                ),
+                                _buildCurrencyTile(
+                                  'Passenger (Day)',
+                                  '3 Day Landings in 90 Days',
+                                  dayLdg90,
+                                  3,
+                                ),
+                                const SizedBox(height: 8),
+                                _buildCurrencyTile(
+                                  'Passenger (Night)',
+                                  '3 Night Full-Stop Landings in 90 Days',
+                                  nightLdg90,
+                                  3,
+                                ),
+                                const SizedBox(height: 8),
+                                _buildFaaIfrTile(ifrResult),
+                                const Divider(height: 24),
+                                const Padding(
+                                  padding: EdgeInsets.only(
+                                    left: 16,
+                                    top: 4,
+                                    bottom: 8,
+                                  ),
+                                  child: Text(
+                                    'Logbook Security (FAA AC 120-78B)',
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.blueAccent,
+                                    ),
+                                  ),
+                                ),
+                                _buildLedgerIntegrityCard(
+                                  chainStatus,
+                                  onReverify: () async {
+                                    final refreshed = await DatabaseHelper
+                                        .instance
+                                        .verifyAuditChain();
+                                    setDialogState(
+                                      () => chainStatus = refreshed,
+                                    );
+                                  },
+                                ),
                               ],
-                              const Padding(
-                                padding: EdgeInsets.only(
-                                  left: 16,
-                                  top: 8,
-                                  bottom: 8,
-                                ),
-                                child: Text(
-                                  "Certifications & Reviews",
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.blueAccent,
-                                  ),
-                                ),
-                              ),
-                              _buildExpirationTile(
-                                "Medical Certificate",
-                                "Tap to set Exam Date",
-                                medicalExpStr,
-                                () async {
-                                  await _showSmartMedicalDialog();
-                                  setDialogState(() {});
-                                },
-                              ),
-                              _buildExpirationTile(
-                                "Flight Review",
-                                "FAR 61.56 (24 Calendar Months)",
-                                bfrExpStr,
-                                () async {
-                                  await _showSmartBfrDialog();
-                                  setDialogState(() {});
-                                },
-                              ),
-                              const Divider(),
-                              const Padding(
-                                padding: EdgeInsets.only(
-                                  left: 16,
-                                  top: 8,
-                                  bottom: 8,
-                                ),
-                                child: Text(
-                                  "Recent Flight Experience (FAR 61.57)",
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.blueAccent,
-                                  ),
-                                ),
-                              ),
-                              _buildCurrencyTile(
-                                "Passenger (Day)",
-                                "3 Day Landings in 90 Days",
-                                dayLdg90,
-                                3,
-                              ),
-                              const SizedBox(height: 8),
-                              _buildCurrencyTile(
-                                "Passenger (Night)",
-                                "3 Night Landings in 90 Days",
-                                nightLdg90,
-                                3,
-                              ),
-                              const SizedBox(height: 8),
-                              _buildCurrencyTile(
-                                "IFR Currency",
-                                "6 Approaches in 6 Months (Holds: $holds180)",
-                                approaches180,
-                                6,
-                              ),
-                            ],
-                          ),
+                            ),
 
-                          // 3. Aircraft
-                          ListView.builder(
-                            itemCount: sortedTypes.length,
-                            itemBuilder: (context, i) {
-                              final type = sortedTypes[i].key;
-                              final flightsForType = sortedTypes[i].value;
-                              double totalHours = flightsForType.fold(
-                                0.0,
-                                (sum, f) => sum + _asDouble(f['totalTime']),
-                              );
+                            // --- TAB 3: AIRCRAFT ---
+                            ListView.builder(
+                              itemCount: sortedTypes.length,
+                              itemBuilder: (context, i) {
+                                final type = sortedTypes[i].key;
+                                final flightsForType = sortedTypes[i].value;
+                                final totalMin = flightsForType.fold<int>(
+                                  0,
+                                  (sum, f) => sum + _flightMinutes(f),
+                                );
 
-                              return ListTile(
-                                title: Text(
-                                  type,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
+                                return ListTile(
+                                  title: Text(
+                                    type,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
+                                    ),
                                   ),
-                                ),
-                                subtitle: Text(
-                                  "${flightsForType.length} flights logged",
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      "${totalHours.toStringAsFixed(1)} hrs",
-                                      style: const TextStyle(
-                                        color: Colors.blueAccent,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const Icon(
-                                      Icons.chevron_right,
-                                      color: Colors.grey,
-                                    ),
-                                  ],
-                                ),
-                                onTap: () {
-                                  Navigator.pop(context);
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (context) =>
-                                          AircraftTypeDetailScreen(
-                                        type: type,
-                                        flights: flightsForType,
-                                      ),
-                                    ),
-                                  ).then((_) => _loadFlights());
-                                },
-                              );
-                            },
-                          ),
-
-                          // 4. Airports
-                          ListView.builder(
-                            itemCount: sortedAirports.length,
-                            itemBuilder: (context, i) {
-                              final airport = sortedAirports[i].key;
-                              final flightsForAirport = sortedAirports[i].value;
-
-                              return ListTile(
-                                leading: const Icon(
-                                  Icons.location_on,
-                                  color: Colors.blueGrey,
-                                ),
-                                title: Text(
-                                  airport,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 16,
+                                  subtitle: Text(
+                                    '${flightsForType.length} flights logged',
                                   ),
-                                ),
-                                trailing: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      "${flightsForAirport.length} visits",
-                                      style: const TextStyle(
-                                        color: Colors.blueAccent,
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        '${FlightTime.formatTotalDecimal([
+                                              totalMin
+                                            ])} hrs',
+                                        style: const TextStyle(
+                                          color: Colors.blueAccent,
+                                          fontWeight: FontWeight.bold,
+                                        ),
                                       ),
-                                    ),
-                                    const Icon(
-                                      Icons.chevron_right,
-                                      color: Colors.grey,
-                                    ),
-                                  ],
-                                ),
-                                onTap: () {
-                                  Navigator.pop(context);
-                                  Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (context) => AirportDetailScreen(
-                                        airport: airport,
-                                        flights: flightsForAirport,
+                                      const Icon(
+                                        Icons.chevron_right,
+                                        color: Colors.grey,
                                       ),
+                                    ],
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(context);
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (context) =>
+                                            AircraftTypeDetailScreen(
+                                          type: type,
+                                          flights: flightsForType,
+                                        ),
+                                      ),
+                                    ).then((_) => _loadFlights());
+                                  },
+                                );
+                              },
+                            ),
+
+                            // --- TAB 4: AIRPORTS ---
+                            ListView.builder(
+                              itemCount: sortedAirports.length,
+                              itemBuilder: (context, i) {
+                                final airport = sortedAirports[i].key;
+                                final flightsForAirport =
+                                    sortedAirports[i].value;
+
+                                return ListTile(
+                                  leading: const Icon(
+                                    Icons.location_on,
+                                    color: Colors.blueGrey,
+                                  ),
+                                  title: Text(
+                                    airport,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      fontSize: 16,
                                     ),
-                                  ).then((_) => _loadFlights());
-                                },
-                              );
-                            },
-                          ),
-                        ],
+                                  ),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        '${flightsForAirport.length} visits',
+                                        style: const TextStyle(
+                                          color: Colors.blueAccent,
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.chevron_right,
+                                        color: Colors.grey,
+                                      ),
+                                    ],
+                                  ),
+                                  onTap: () {
+                                    Navigator.pop(context);
+                                    Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (context) =>
+                                            AirportDetailScreen(
+                                          airport: airport,
+                                          flights: flightsForAirport,
+                                        ),
+                                      ),
+                                    ).then((_) => _loadFlights());
+                                  },
+                                );
+                              },
+                            ),
+                          ],
+                        ),
                       ),
-                    )
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('Close'),
-              )
-            ],
-          );
-        });
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Close'),
+                ),
+              ],
+            );
+          },
+        );
       },
     );
   }
 
-  Widget _buildRecentTile(String label, double hours) {
+  Widget _buildFaaIfrTile(IfrCurrencyResult ifr) {
+    final Color statusColor;
+    final IconData statusIcon;
+    final String badgeText;
+    final String detailText;
+
+    final fmt = DateFormat('MMM d, yyyy');
+    switch (ifr.status) {
+      case IfrStatus.current:
+        statusColor = Colors.green;
+        statusIcon = Icons.check_circle;
+        badgeText = 'CURRENT';
+        detailText = ifr.currentThrough != null
+            ? 'Current through ${fmt.format(ifr.currentThrough!.toLocal())}'
+            : '6-calendar-month requirement met';
+        break;
+      case IfrStatus.gracePeriod:
+        statusColor = Colors.orangeAccent;
+        statusIcon = Icons.timelapse;
+        badgeText = 'GRACE PERIOD';
+        detailText = ifr.graceThrough != null
+            ? 'Regain with safety pilot/sim by ${fmt.format(ifr.graceThrough!.toLocal())} (no IPC)'
+            : 'In 6-month grace period (61.57(d))';
+        break;
+      case IfrStatus.ipcRequired:
+        statusColor = Colors.redAccent;
+        statusIcon = Icons.warning_rounded;
+        badgeText = 'IPC REQUIRED';
+        detailText = 'Instrument Proficiency Check required (FAR 61.57(d))';
+        break;
+    }
+
+    final appProgress = (ifr.approachesIn6CalMonths / 6).clamp(0.0, 1.0);
+    final holdMet = ifr.holdsIn6CalMonths >= 1;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(statusIcon, color: statusColor, size: 28),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'IFR Currency (6 Cal. Months)',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                    Text(
+                      detailText,
+                      style: const TextStyle(fontSize: 12, color: Colors.grey),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  badgeText,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 10,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: LinearProgressIndicator(
+              value: appProgress,
+              minHeight: 8,
+              backgroundColor: Colors.white10,
+              color: statusColor,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Approaches: ${ifr.approachesIn6CalMonths}/6  •  Holds: ${ifr.holdsIn6CalMonths}/1 ${holdMet ? "(OK)" : "(Needed)"}',
+            style: TextStyle(fontSize: 12, color: statusColor),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLedgerIntegrityCard(
+    AuditChainVerification status, {
+    required VoidCallback onReverify,
+  }) {
+    final color = status.isValid ? Colors.green : Colors.redAccent;
+    final entryLabel = status.checkedEntries == 1 ? 'record' : 'records';
+
+    return Card(
+      elevation: 0,
+      color: color.withValues(alpha: 0.08),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: color.withValues(alpha: 0.4)),
+      ),
+      child: ListTile(
+        enableFeedback: false,
+        onTap: onReverify,
+        leading: Icon(
+          status.isValid ? Icons.verified_user : Icons.gpp_bad,
+          color: color,
+          size: 30,
+        ),
+        title: Text(
+          status.isValid
+              ? 'Logbook Verified & Intact'
+              : 'Record Integrity Warning',
+          style: TextStyle(fontWeight: FontWeight.bold, color: color),
+        ),
+        subtitle: Text(
+          status.isValid
+              ? '${status.checkedEntries} $entryLabel checked • No unauthorized changes\nTap to re-check'
+              : 'One or more records may have been altered outside the app.\nTap info for audit details.',
+          style: const TextStyle(fontSize: 12),
+        ),
+        trailing: IconButton(
+          icon: const Icon(Icons.info_outline, color: Colors.white70, size: 20),
+          tooltip: 'Audit Proof Details',
+          onPressed: () => _showIntegrityDetailsDialog(status),
+        ),
+      ),
+    );
+  }
+
+  void _showIntegrityDetailsDialog(AuditChainVerification status) {
+    final shortCode = status.headHash.length > 16
+        ? '${status.headHash.substring(0, 16)}...'
+        : status.headHash;
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(
+          status.isValid ? 'Logbook Audit Protection' : 'Integrity Warning',
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              status.isValid
+                  ? "Pilot's Diarium automatically seals every logged flight and edit to help meet FAA AC 120-78B electronic recordkeeping standards."
+                  : 'A record mismatch was found during verification. This usually happens if the database file was edited externally.',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Verified Entries: ${status.checkedEntries}',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              status.isValid
+                  ? 'Audit Seal ID: $shortCode'
+                  : 'Issue Found At: Entry #${status.brokenAtSeq}',
+              style: const TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Got It'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecentTile(String label, int minutes) {
+    final dec = FlightTime.formatTotalDecimal([minutes]);
+    final hm = FlightTime.formatHHMM(minutes);
     return ListTile(
       enableFeedback: false,
       leading: const Icon(Icons.schedule, color: Colors.blueAccent),
       title: Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-      trailing: Text(
-        "${hours.toStringAsFixed(1)} hrs",
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+      trailing: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          Text(
+            '$dec hrs',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+          ),
+          Text(
+            hm,
+            style: const TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+        ],
       ),
     );
   }
@@ -989,7 +1367,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
     VoidCallback onTap,
   ) {
     bool isExpired = true;
-    String displayDate = "Not Set";
+    String displayDate = 'Not Set';
 
     if (dateStr.isNotEmpty) {
       final parsed = DateTime.tryParse(dateStr);
@@ -1019,7 +1397,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
         ),
         title: Text(title, style: const TextStyle(fontWeight: FontWeight.bold)),
         subtitle: Text(
-          displayDate == "Not Set" ? subtitle : "Expires: $displayDate",
+          displayDate == 'Not Set' ? subtitle : 'Expires: $displayDate',
         ),
         trailing: Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1029,7 +1407,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
             borderRadius: BorderRadius.circular(8),
           ),
           child: Text(
-            isExpired ? "EXPIRED" : "VALID",
+            isExpired ? 'EXPIRED' : 'VALID',
             style: TextStyle(
               color: isExpired ? Colors.redAccent : Colors.green,
               fontWeight: FontWeight.bold,
@@ -1047,8 +1425,8 @@ class _FlightListScreenState extends State<FlightListScreen> {
     int current,
     int required,
   ) {
-    bool isCurrent = current >= required;
-    double progress = (current / required).clamp(0.0, 1.0);
+    final isCurrent = current >= required;
+    final progress = (current / required).clamp(0.0, 1.0);
 
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
@@ -1082,13 +1460,13 @@ class _FlightListScreenState extends State<FlightListScreen> {
                 ),
               ),
               Text(
-                isCurrent ? "CURRENT" : "EXPIRED",
+                isCurrent ? 'CURRENT' : 'EXPIRED',
                 style: TextStyle(
                   color: isCurrent ? Colors.green : Colors.redAccent,
                   fontWeight: FontWeight.bold,
                   fontSize: 12,
                 ),
-              )
+              ),
             ],
           ),
           const SizedBox(height: 12),
@@ -1103,19 +1481,21 @@ class _FlightListScreenState extends State<FlightListScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            "$current / $required logged",
+            '$current / $required logged',
             style: TextStyle(
               fontSize: 12,
               color: isCurrent ? Colors.green : Colors.grey,
             ),
-          )
+          ),
         ],
       ),
     );
   }
 
-  Widget _buildFlightCard(Map<String, dynamic> flight) {
+  Widget _buildFlightCard(FlightRow flight) {
     final dateStr = flight['date'].toString().split('T')[0];
+    final warnings = _parseAuditWarnings(flight);
+    final hrsText = FlightTime.formatTotalDecimal([_flightMinutes(flight)]);
 
     return Dismissible(
       key: Key(flight['id'].toString()),
@@ -1158,11 +1538,56 @@ class _FlightListScreenState extends State<FlightListScreen> {
       },
       child: Card(
         margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        shape: warnings.isNotEmpty
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+                side: BorderSide(
+                  color: Colors.amberAccent.withValues(alpha: 0.6),
+                ),
+              )
+            : null,
         child: ListTile(
-          title: Text('${flight['departure']} ➔ ${flight['arrival']}'),
+          title: Row(
+            children: [
+              Expanded(
+                child: Text('${flight['departure']} ➔ ${flight['arrival']}'),
+              ),
+              if (warnings.isNotEmpty)
+                InkWell(
+                  onTap: () => _showAuditFindingsDialog(flight, warnings),
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.amber.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.warning_amber_rounded,
+                          color: Colors.amberAccent,
+                          size: 14,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          '${warnings.length}',
+                          style: const TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
           subtitle: Text('$dateStr • ${flight['aircraftId']}'),
           trailing: Text(
-            '${flight['totalTime']} hrs',
+            '$hrsText hrs',
             style: const TextStyle(
               color: Colors.blueAccent,
               fontWeight: FontWeight.bold,
@@ -1190,7 +1615,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
                     Padding(
                       padding: const EdgeInsets.only(top: 16.0, bottom: 8.0),
                       child: Text(
-                        "Quick Actions",
+                        'Quick Actions',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
@@ -1230,8 +1655,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
                       subtitle: const Text('Copy everything exactly as is'),
                       onTap: () async {
                         Navigator.pop(context);
-                        final duplicatedData =
-                            Map<String, dynamic>.from(flight);
+                        final duplicatedData = FlightRow.from(flight);
                         duplicatedData.remove('id');
                         duplicatedData.remove('instructorSignaturePath');
 
@@ -1255,7 +1679,7 @@ class _FlightListScreenState extends State<FlightListScreen> {
     );
   }
 
-  Widget _buildStat(String label, String value) {
+  Widget _buildStat(String label, String value, {String? subValue}) {
     return Column(
       children: [
         Text(label, style: const TextStyle(color: Colors.grey)),
@@ -1263,6 +1687,11 @@ class _FlightListScreenState extends State<FlightListScreen> {
           value,
           style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
         ),
+        if (subValue != null)
+          Text(
+            subValue,
+            style: const TextStyle(fontSize: 11, color: Colors.white54),
+          ),
       ],
     );
   }
@@ -1270,37 +1699,42 @@ class _FlightListScreenState extends State<FlightListScreen> {
 
 class AircraftTypeDetailScreen extends StatelessWidget {
   final String type;
-  final List<Map<String, dynamic>> flights;
+  final FlightList flights;
+
   const AircraftTypeDetailScreen({
     super.key,
     required this.type,
     required this.flights,
   });
 
-  double _asDouble(dynamic val) =>
-      double.tryParse(val?.toString() ?? '0') ?? 0.0;
+  int _flightMinutes(FlightRow f) {
+    if (f['totalTimeMin'] != null) {
+      return int.tryParse(f['totalTimeMin'].toString()) ?? 0;
+    }
+    return FlightTime.parseToMinutes(f['totalTime']);
+  }
 
   @override
   Widget build(BuildContext context) {
-    Map<String, List<Map<String, dynamic>>> flightsByTail = {};
-    for (var f in flights) {
+    final FlightGroupMap flightsByTail = {};
+    for (final f in flights) {
       String tail = f['aircraftId']?.toString().toUpperCase() ?? 'UNKNOWN';
       if (tail.isEmpty) tail = 'UNKNOWN';
       flightsByTail.putIfAbsent(tail, () => []).add(f);
     }
-    var sortedTails = flightsByTail.entries.toList()
+    final sortedTails = flightsByTail.entries.toList()
       ..sort((a, b) => b.value.length.compareTo(a.value.length));
 
     return Scaffold(
-      appBar: AppBar(title: Text("Type: $type")),
+      appBar: AppBar(title: Text('Type: $type')),
       body: ListView.builder(
         itemCount: sortedTails.length,
         itemBuilder: (context, i) {
           final tail = sortedTails[i].key;
           final tailFlights = sortedTails[i].value;
-          double totalHours = tailFlights.fold(
-            0.0,
-            (sum, f) => sum + _asDouble(f['totalTime']),
+          final totalMin = tailFlights.fold<int>(
+            0,
+            (sum, f) => sum + _flightMinutes(f),
           );
 
           return Card(
@@ -1315,12 +1749,12 @@ class AircraftTypeDetailScreen extends StatelessWidget {
                   letterSpacing: 1.2,
                 ),
               ),
-              subtitle: Text("${tailFlights.length} flights"),
+              subtitle: Text('${tailFlights.length} flights'),
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    "${totalHours.toStringAsFixed(1)} hrs",
+                    '${FlightTime.formatTotalDecimal([totalMin])} hrs',
                     style: const TextStyle(fontWeight: FontWeight.bold),
                   ),
                   const Icon(Icons.chevron_right, color: Colors.grey),
@@ -1347,22 +1781,23 @@ class AircraftTypeDetailScreen extends StatelessWidget {
 
 class TailNumberDetailScreen extends StatelessWidget {
   final String tail;
-  final List<Map<String, dynamic>> flights;
+  final FlightList flights;
+
   const TailNumberDetailScreen({
     super.key,
     required this.tail,
     required this.flights,
   });
 
-  double _asDouble(dynamic val) =>
-      double.tryParse(val?.toString() ?? '0') ?? 0.0;
+  int _mins(FlightRow f, String minKey, String legacyKey) {
+    if (f[minKey] != null) return int.tryParse(f[minKey].toString()) ?? 0;
+    return FlightTime.parseToMinutes(f[legacyKey]);
+  }
 
   int _asInt(dynamic val) => int.tryParse(val?.toString() ?? '0') ?? 0;
 
-  Widget _buildStatRow(String label, double value, {bool isInt = false}) {
-    if (value == 0) {
-      return const SizedBox.shrink();
-    }
+  Widget _buildTimeRow(String label, int minutes) {
+    if (minutes <= 0) return const SizedBox.shrink();
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 6.0),
       child: Row(
@@ -1373,7 +1808,27 @@ class TailNumberDetailScreen extends StatelessWidget {
             style: const TextStyle(fontSize: 16, color: Colors.white70),
           ),
           Text(
-            isInt ? value.toInt().toString() : value.toStringAsFixed(1),
+            '${FlightTime.formatTotalDecimal([minutes])} hrs',
+            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCountRow(String label, int count) {
+    if (count <= 0) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontSize: 16, color: Colors.white70),
+          ),
+          Text(
+            count.toString(),
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
           ),
         ],
@@ -1383,19 +1838,26 @@ class TailNumberDetailScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    double totalTime =
-        flights.fold(0.0, (s, f) => s + _asDouble(f['totalTime']));
-    double pic = flights.fold(0.0, (s, f) => s + _asDouble(f['pic']));
-    double sic = flights.fold(0.0, (s, f) => s + _asDouble(f['sic']));
-    double night = flights.fold(0.0, (s, f) => s + _asDouble(f['night']));
-    double xc = flights.fold(0.0, (s, f) => s + _asDouble(f['crossCountry']));
-    double actualInst =
-        flights.fold(0.0, (s, f) => s + _asDouble(f['actualInstrument']));
-    int dayLdg = flights.fold(0, (s, f) => s + _asInt(f['dayLandings']));
-    int nightLdg = flights.fold(0, (s, f) => s + _asInt(f['nightLandings']));
+    final totalMin = flights.fold<int>(
+        0, (s, f) => s + _mins(f, 'totalTimeMin', 'totalTime'));
+    final picMin =
+        flights.fold<int>(0, (s, f) => s + _mins(f, 'picMin', 'pic'));
+    final sicMin =
+        flights.fold<int>(0, (s, f) => s + _mins(f, 'sicMin', 'sic'));
+    final nightMin =
+        flights.fold<int>(0, (s, f) => s + _mins(f, 'nightMin', 'night'));
+    final xcMin = flights.fold<int>(
+        0, (s, f) => s + _mins(f, 'xcAllMin', 'crossCountry'));
+    final actualInstMin = flights.fold<int>(
+      0,
+      (s, f) => s + _mins(f, 'actualInstMin', 'actualInstrument'),
+    );
+    final dayLdg = flights.fold<int>(0, (s, f) => s + _asInt(f['dayLandings']));
+    final nightLdg =
+        flights.fold<int>(0, (s, f) => s + _asInt(f['nightLandings']));
 
     return Scaffold(
-      appBar: AppBar(title: Text("Aircraft: $tail")),
+      appBar: AppBar(title: Text('Aircraft: $tail')),
       body: Padding(
         padding: const EdgeInsets.all(16.0),
         child: Column(
@@ -1412,7 +1874,7 @@ class TailNumberDetailScreen extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text(
-                      "Accumulated Data",
+                      'Accumulated Data',
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,
@@ -1420,34 +1882,22 @@ class TailNumberDetailScreen extends StatelessWidget {
                       ),
                     ),
                     const Divider(height: 20),
-                    _buildStatRow(
-                      "Total Flights",
-                      flights.length.toDouble(),
-                      isInt: true,
-                    ),
-                    _buildStatRow("Total Time", totalTime),
-                    _buildStatRow("PIC Time", pic),
-                    _buildStatRow("SIC Time", sic),
-                    _buildStatRow("Cross Country", xc),
-                    _buildStatRow("Night Time", night),
-                    _buildStatRow("Actual Instrument", actualInst),
-                    _buildStatRow(
-                      "Day Landings",
-                      dayLdg.toDouble(),
-                      isInt: true,
-                    ),
-                    _buildStatRow(
-                      "Night Landings",
-                      nightLdg.toDouble(),
-                      isInt: true,
-                    ),
+                    _buildCountRow('Total Flights', flights.length),
+                    _buildTimeRow('Total Time', totalMin),
+                    _buildTimeRow('PIC Time', picMin),
+                    _buildTimeRow('SIC Time', sicMin),
+                    _buildTimeRow('Cross Country', xcMin),
+                    _buildTimeRow('Night Time', nightMin),
+                    _buildTimeRow('Actual Instrument', actualInstMin),
+                    _buildCountRow('Day Landings', dayLdg),
+                    _buildCountRow('Night Landings', nightLdg),
                   ],
                 ),
               ),
             ),
             const SizedBox(height: 24),
             const Text(
-              "Flight History",
+              'Flight History',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 8),
@@ -1457,6 +1907,9 @@ class TailNumberDetailScreen extends StatelessWidget {
                 itemBuilder: (context, i) {
                   final f = flights[i];
                   final dateStr = f['date'].toString().split('T')[0];
+                  final hrs = FlightTime.formatTotalDecimal(
+                    [_mins(f, 'totalTimeMin', 'totalTime')],
+                  );
                   return ListTile(
                     enableFeedback: false,
                     contentPadding: EdgeInsets.zero,
@@ -1464,7 +1917,7 @@ class TailNumberDetailScreen extends StatelessWidget {
                     title: Text('${f['departure']} ➔ ${f['arrival']}'),
                     subtitle: Text(dateStr),
                     trailing: Text(
-                      '${f['totalTime']} hrs',
+                      '$hrs hrs',
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     onTap: () {
@@ -1478,7 +1931,7 @@ class TailNumberDetailScreen extends StatelessWidget {
                   );
                 },
               ),
-            )
+            ),
           ],
         ),
       ),
@@ -1488,25 +1941,35 @@ class TailNumberDetailScreen extends StatelessWidget {
 
 class AirportDetailScreen extends StatelessWidget {
   final String airport;
-  final List<Map<String, dynamic>> flights;
+  final FlightList flights;
+
   const AirportDetailScreen({
     super.key,
     required this.airport,
     required this.flights,
   });
 
+  int _flightMinutes(FlightRow f) {
+    if (f['totalTimeMin'] != null) {
+      return int.tryParse(f['totalTimeMin'].toString()) ?? 0;
+    }
+    return FlightTime.parseToMinutes(f['totalTime']);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text("History: $airport")),
+      appBar: AppBar(title: Text('History: $airport')),
       body: flights.isEmpty
-          ? const Center(child: Text("No flights found."))
+          ? const Center(child: Text('No flights found.'))
           : ListView.builder(
               padding: const EdgeInsets.only(top: 8),
               itemCount: flights.length,
               itemBuilder: (context, i) {
                 final flight = flights[i];
                 final dateStr = flight['date'].toString().split('T')[0];
+                final hrs =
+                    FlightTime.formatTotalDecimal([_flightMinutes(flight)]);
                 return Card(
                   margin:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -1521,7 +1984,7 @@ class AirportDetailScreen extends StatelessWidget {
                       '$dateStr • ${flight['aircraftId']} (${flight['aircraftType']})',
                     ),
                     trailing: Text(
-                      '${flight['totalTime']} hrs',
+                      '$hrs hrs',
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     onTap: () {

@@ -1,13 +1,20 @@
 import 'dart:io';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:signature/signature.dart';
-import 'package:intl/intl.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
-import 'package:image_picker/image_picker.dart';
+import 'package:signature/signature.dart';
+import '../crypto/ed25519_signer.dart';
 import '../database/database_helper.dart';
+
+typedef EndorsementRow = Map<String, dynamic>;
+typedef EndorsementList = List<EndorsementRow>;
+typedef TemplateGroup = Map<String, String>;
+typedef EndorsementCatalog = Map<String, TemplateGroup>;
+typedef ControllerLookup = Map<String, TextEditingController>;
 
 class EndorsementsWalletScreen extends StatefulWidget {
   const EndorsementsWalletScreen({super.key});
@@ -18,11 +25,11 @@ class EndorsementsWalletScreen extends StatefulWidget {
 }
 
 class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
-  List<Map<String, dynamic>> _endorsements = [];
+  EndorsementList _endorsements = [];
   bool _isLoading = true;
 
   // --- GROUPED FAA ENDORSEMENTS (AC 61-65K) ---
-  final Map<String, Map<String, String>> _endorsementCategories = {
+  final EndorsementCatalog _endorsementCategories = {
     'Prerequisites & Retesting': {
       'Prerequisites for practical test (61.39)':
           'I certify that [First name, MI, Last name] has received and logged training time within 2 calendar months preceding the month of application in preparation for the practical test and is prepared for the required practical test for the issuance of [name of test] certificate.',
@@ -223,7 +230,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
   // --- SMART HELPERS ---
 
   String _findCategory(String title) {
-    for (var entry in _endorsementCategories.entries) {
+    for (final entry in _endorsementCategories.entries) {
       if (entry.value.containsKey(title)) return entry.key;
     }
     if (title.startsWith('A.')) return 'Legacy Endorsement';
@@ -231,7 +238,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
   }
 
   Color _getCategoryColor(String typeTitle) {
-    String category = _findCategory(typeTitle);
+    final category = _findCategory(typeTitle);
     switch (category) {
       case 'Prerequisites & Retesting':
         return Colors.green;
@@ -291,13 +298,93 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
 
     if (isNinetyDaySolo) {
       try {
-        DateTime sigDate = DateFormat('yyyy-MM-dd').parse(dateStr);
+        final sigDate = DateFormat('yyyy-MM-dd').parse(dateStr);
         return DateTime.now().difference(sigDate).inDays > 90;
       } catch (_) {
         return false;
       }
     }
     return false;
+  }
+
+  bool _hasDigitalSeal(EndorsementRow end) {
+    return (end['ed25519SignatureB64']?.toString().isNotEmpty ?? false) &&
+        (end['payloadSha256']?.toString().isNotEmpty ?? false);
+  }
+
+  Future<void> _showSealInspectionDialog(EndorsementRow end) async {
+    final isValid = await Ed25519Signer.verifyEndorsement(
+      endorsementFields: end,
+      signedAtUtc: end['signedAtUtc']?.toString() ?? '',
+      expectedPayloadSha256: end['payloadSha256']?.toString() ?? '',
+      publicKeyHex: end['signerPublicKeyHex']?.toString() ?? '',
+      signatureB64: end['ed25519SignatureB64']?.toString() ?? '',
+    );
+
+    if (!mounted) return;
+    final hash = end['payloadSha256']?.toString() ?? '';
+    final sealId = hash.length >= 12
+        ? 'PD-${hash.substring(0, 12).toUpperCase()}'
+        : 'PD-$hash';
+    final signedAt = end['signedAtUtc']?.toString() ?? '';
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Row(
+          children: [
+            Icon(
+              isValid ? Icons.verified_user : Icons.gpp_bad,
+              color: isValid ? Colors.green : Colors.redAccent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                isValid ? 'Endorsement Verified' : 'Integrity Warning',
+                style: const TextStyle(fontSize: 17),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isValid
+                  ? 'This endorsement is digitally sealed and matches the exact text signed by the instructor (FAA AC 120-78B).'
+                  : 'This endorsement text no longer matches its original digital seal.',
+              style: const TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 14),
+            Text(
+              'Seal ID: $sealId',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+            if (signedAt.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Sealed (UTC): ${signedAt.split('.').first}Z',
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+            ],
+            if ((end['cfiReEndDate']?.toString() ?? '').isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                'CFI Recency End (89 FR 80020): ${end['cfiReEndDate']}',
+                style: const TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
   }
 
   // --- PAPER SCANNER LOGIC ---
@@ -310,9 +397,9 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
 
     if (image != null) {
       final dir = await getApplicationDocumentsDirectory();
-      final String newPath =
+      final newPath =
           '${dir.path}/end_scan_${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final File localImage = await File(image.path).copy(newPath);
+      final localImage = await File(image.path).copy(newPath);
 
       if (mounted) _showScannedDetailsDialog(localImage.path);
     }
@@ -321,7 +408,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
   void _showScannedDetailsDialog(String imagePath) {
     String selectedCategory = _endorsementCategories.keys.first;
     String selectedType = _endorsementCategories[selectedCategory]!.keys.first;
-    DateTime sigDate = DateTime.now();
+    final sigDate = DateTime.now();
 
     showDialog(
       context: context,
@@ -387,7 +474,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                       border: Border.all(color: Colors.blueAccent),
                     ),
                     child: Image.file(File(imagePath), fit: BoxFit.cover),
-                  )
+                  ),
                 ],
               ),
               actions: [
@@ -410,9 +497,10 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                       'studentName': '',
                       'instructorName': '',
                       'cfiNumber': '',
+                      'cfiReEndDate': '',
                       'studentCert': '',
                       'aircraft': '',
-                      'signaturePath': null
+                      'signaturePath': null,
                     });
                     if (context.mounted) {
                       Navigator.pop(context);
@@ -426,7 +514,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                     }
                   },
                   child: const Text('Save to Wallet'),
-                )
+                ),
               ],
             );
           },
@@ -435,23 +523,23 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
     );
   }
 
-  // --- SMART AUTO-GENERATING ADD DIALOG ---
+  // --- SMART AUTO-GENERATING ADD DIALOG (WITH 89 FR 80020 REED & DIGITAL SEAL) ---
   void _showAddDialog() {
     String selectedCategory = _endorsementCategories.keys.first;
     String selectedType = _endorsementCategories[selectedCategory]!.keys.first;
-    DateTime signatureDate = DateTime.now();
+    final signatureDate = DateTime.now();
 
     final studentNameCtrl = TextEditingController();
     final cfiNameCtrl = TextEditingController();
     final cfiCertCtrl = TextEditingController();
-    final cfiExpCtrl = TextEditingController();
+    final cfiReEndCtrl = TextEditingController();
 
-    Map<String, TextEditingController> dynamicCtrls = {};
+    ControllerLookup dynamicCtrls = {};
 
     void parsePlaceholders(String text) {
-      RegExp exp = RegExp(r'\[(.*?)\]');
-      Iterable<RegExpMatch> matches = exp.allMatches(text);
-      Set<String> found = matches.map((m) => m.group(0)!).toSet();
+      final exp = RegExp(r'\[(.*?)\]');
+      final matches = exp.allMatches(text);
+      final found = matches.map((m) => m.group(0)!).toSet();
 
       found.removeWhere(
         (p) =>
@@ -460,8 +548,8 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
             p.toLowerCase() == '[date]',
       );
 
-      Map<String, TextEditingController> updated = {};
-      for (String p in found) {
+      final ControllerLookup updated = {};
+      for (final p in found) {
         updated[p] = dynamicCtrls[p] ?? TextEditingController();
       }
       for (final entry in dynamicCtrls.entries) {
@@ -474,7 +562,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
 
     parsePlaceholders(_endorsementCategories[selectedCategory]![selectedType]!);
 
-    final SignatureController sigController = SignatureController(
+    final sigController = SignatureController(
       penStrokeWidth: 3,
       penColor: Colors.black,
       exportBackgroundColor: Colors.transparent,
@@ -522,7 +610,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     const Text(
-                      "New Endorsement",
+                      'New Endorsement',
                       style: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.bold,
@@ -605,7 +693,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                           const Padding(
                             padding: EdgeInsets.only(top: 16, bottom: 8),
                             child: Text(
-                              "Student Information",
+                              'Student Information',
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 color: Colors.blueAccent,
@@ -627,7 +715,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                 key.replaceAll('[', '').replaceAll(']', '');
                             label = label[0].toUpperCase() + label.substring(1);
 
-                            bool isConditionsField =
+                            final isConditionsField =
                                 label.toLowerCase().contains('condition') ||
                                     label.toLowerCase().contains('limitation');
 
@@ -653,7 +741,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                           const Padding(
                             padding: EdgeInsets.only(top: 8, bottom: 8),
                             child: Text(
-                              "Certifying Instructor",
+                              'Certifying Instructor (FAA 89 FR 80020)',
                               style: TextStyle(
                                 fontWeight: FontWeight.bold,
                                 color: Colors.blueAccent,
@@ -674,7 +762,8 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                 child: TextField(
                                   controller: cfiCertCtrl,
                                   decoration: const InputDecoration(
-                                    labelText: 'CFI Number',
+                                    labelText: 'CFI Cert Number',
+                                    hintText: '1234567CFI',
                                     border: OutlineInputBorder(),
                                   ),
                                 ),
@@ -682,10 +771,11 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                               const SizedBox(width: 8),
                               Expanded(
                                 child: TextField(
-                                  controller: cfiExpCtrl,
+                                  controller: cfiReEndCtrl,
                                   decoration: const InputDecoration(
-                                    labelText: 'Exp or RE Date',
-                                    hintText: 'Exp. 12/2025',
+                                    labelText: 'REED (MM/YYYY)',
+                                    hintText: '12/2027',
+                                    helperText: 'Recent Exp. End Date',
                                     border: OutlineInputBorder(),
                                   ),
                                 ),
@@ -708,7 +798,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   const Text(
-                                    "Regulatory Text Preview:",
+                                    'Regulatory Text Preview (AC 61-65K):',
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
@@ -728,7 +818,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                             ),
                           ),
                           const Text(
-                            "Instructor Signature:",
+                            'Instructor Signature:',
                             style: TextStyle(fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 8),
@@ -748,7 +838,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                             child: TextButton.icon(
                               onPressed: () => sigController.clear(),
                               icon: const Icon(Icons.clear),
-                              label: const Text("Clear Canvas"),
+                              label: const Text('Clear Canvas'),
                             ),
                           ),
                         ],
@@ -762,22 +852,35 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                       ),
                       icon: const Icon(Icons.verified),
                       label: const Text(
-                        "Sign & Add to Wallet",
+                        'Sign, Seal & Add to Wallet',
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.bold,
                         ),
                       ),
                       onPressed: () async {
-                        if (studentNameCtrl.text.isEmpty ||
-                            cfiNameCtrl.text.isEmpty ||
-                            cfiCertCtrl.text.isEmpty ||
-                            cfiExpCtrl.text.isEmpty ||
+                        if (studentNameCtrl.text.trim().isEmpty ||
+                            cfiNameCtrl.text.trim().isEmpty ||
+                            cfiCertCtrl.text.trim().isEmpty ||
                             sigController.isEmpty) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             const SnackBar(
                               content: Text(
-                                'Name, CFI details, and Signature are legally required.',
+                                'Student name, CFI name, CFI number, and signature are required.',
+                              ),
+                              backgroundColor: Colors.orange,
+                            ),
+                          );
+                          return;
+                        }
+
+                        final reedText = cfiReEndCtrl.text.trim();
+                        if (reedText.isNotEmpty &&
+                            !Ed25519Signer.isValidReEndDate(reedText)) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Enter CFI Recent Experience End Date as MM/YYYY (e.g., 12/2027).',
                               ),
                               backgroundColor: Colors.orange,
                             ),
@@ -796,37 +899,46 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                           sigPath = file.path;
                         }
 
-                        String combinedCFI =
-                            "${cfiCertCtrl.text.trim()} ${cfiExpCtrl.text.trim()}";
-                        String dbCert =
+                        final dbCert =
                             dynamicCtrls['[certificate number]']?.text ?? '';
-                        String dbAircraft = dynamicCtrls['[M/M]']?.text ??
+                        final dbAircraft = dynamicCtrls['[M/M]']?.text ??
                             dynamicCtrls['[aircraft category and class]']
                                 ?.text ??
                             '';
+                        final formattedDate =
+                            DateFormat('yyyy-MM-dd').format(signatureDate);
 
-                        final db = await DatabaseHelper.instance.database;
-                        await db.insert('endorsements', {
+                        final record = <String, dynamic>{
                           'typeTitle': selectedType,
                           'fullText': getPreviewText(),
-                          'studentName': studentNameCtrl.text,
-                          'studentCert': dbCert,
-                          'aircraft': dbAircraft,
-                          'instructorName': cfiNameCtrl.text,
-                          'cfiNumber': combinedCFI,
-                          'date':
-                              DateFormat('yyyy-MM-dd').format(signatureDate),
+                          'studentName': studentNameCtrl.text.trim(),
+                          'studentCert': dbCert.trim(),
+                          'aircraft': dbAircraft.trim(),
+                          'instructorName': cfiNameCtrl.text.trim(),
+                          'cfiNumber': cfiCertCtrl.text.trim(),
+                          'cfiReEndDate': reedText,
+                          'date': formattedDate,
                           'signaturePath': sigPath,
-                          'scanImagePath': null
-                        });
+                          'scanImagePath': null,
+                        };
+
+                        // Cryptographically seal the endorsement record (AC 120-78B)
+                        final proof = await Ed25519Signer.signPayload(record);
+                        record['signerPublicKeyHex'] = proof.publicKeyHex;
+                        record['payloadSha256'] = proof.payloadSha256;
+                        record['ed25519SignatureB64'] = proof.signatureB64;
+                        record['signedAtUtc'] = proof.signedAtUtc;
+
+                        final db = await DatabaseHelper.instance.database;
+                        await db.insert('endorsements', record);
 
                         if (context.mounted) {
                           Navigator.pop(context);
                           _loadEndorsements();
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
+                            SnackBar(
                               content: Text(
-                                'Endorsement securely saved to Wallet!',
+                                'Endorsement sealed (${proof.shortSealId}) & saved!',
                               ),
                               backgroundColor: Colors.green,
                             ),
@@ -846,7 +958,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
       studentNameCtrl.dispose();
       cfiNameCtrl.dispose();
       cfiCertCtrl.dispose();
-      cfiExpCtrl.dispose();
+      cfiReEndCtrl.dispose();
       for (final ctrl in dynamicCtrls.values) {
         ctrl.dispose();
       }
@@ -854,8 +966,8 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
     });
   }
 
-  // --- PDF EXPORT LOGIC ---
-  Future<void> _exportToPdf(Map<String, dynamic> endorsement) async {
+  // --- PDF EXPORT LOGIC (WITH EMBEDDED QR VERIFICATION SEAL) ---
+  Future<void> _exportToPdf(EndorsementRow endorsement) async {
     final pdf = pw.Document();
 
     pw.MemoryImage? scanImage;
@@ -870,6 +982,14 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
       final file = File(endorsement['signaturePath']);
       if (file.existsSync()) sigImage = pw.MemoryImage(file.readAsBytesSync());
     }
+
+    final hasSeal = _hasDigitalSeal(endorsement);
+    final hash = endorsement['payloadSha256']?.toString() ?? '';
+    final sealId =
+        hash.length >= 12 ? 'PD-${hash.substring(0, 12).toUpperCase()}' : '';
+    final reed = endorsement['cfiReEndDate']?.toString() ?? '';
+    final qrData =
+        hasSeal ? Ed25519Signer.buildQrVerificationPayload(endorsement) : '';
 
     pdf.addPage(
       pw.Page(
@@ -886,7 +1006,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
               children: [
                 pw.Center(
                   child: pw.Text(
-                    "OFFICIAL ENDORSEMENT",
+                    'OFFICIAL ENDORSEMENT',
                     style: pw.TextStyle(
                       fontSize: 24,
                       fontWeight: pw.FontWeight.bold,
@@ -904,7 +1024,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                     ),
                   ),
                 ),
-                pw.SizedBox(height: 40),
+                pw.SizedBox(height: 36),
                 if (scanImage != null)
                   pw.Expanded(
                     child: pw.Center(
@@ -916,7 +1036,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                     endorsement['fullText'],
                     style: const pw.TextStyle(fontSize: 14, lineSpacing: 5),
                   ),
-                  pw.SizedBox(height: 60),
+                  pw.SizedBox(height: 50),
                   pw.Row(
                     mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: pw.CrossAxisAlignment.end,
@@ -928,15 +1048,20 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                             "Date: ${endorsement['date']}",
                             style: const pw.TextStyle(fontSize: 12),
                           ),
-                          pw.SizedBox(height: 10),
+                          pw.SizedBox(height: 8),
                           pw.Text(
                             "Instructor: ${endorsement['instructorName']}",
                             style: const pw.TextStyle(fontSize: 12),
                           ),
                           pw.Text(
-                            "Cert Number: ${endorsement['cfiNumber']}",
+                            "CFI Cert: ${endorsement['cfiNumber']}",
                             style: const pw.TextStyle(fontSize: 12),
                           ),
+                          if (reed.isNotEmpty)
+                            pw.Text(
+                              'Recency End (REED): $reed',
+                              style: const pw.TextStyle(fontSize: 12),
+                            ),
                         ],
                       ),
                       pw.Column(
@@ -957,14 +1082,56 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                           ),
                           pw.SizedBox(height: 4),
                           pw.Text(
-                            "Certifying Instructor Signature",
+                            'Certifying Instructor Signature',
                             style: const pw.TextStyle(fontSize: 10),
                           ),
                         ],
-                      )
+                      ),
                     ],
-                  )
-                ]
+                  ),
+                  if (hasSeal) ...[
+                    pw.Spacer(),
+                    pw.Divider(color: PdfColors.grey400),
+                    pw.SizedBox(height: 8),
+                    pw.Row(
+                      mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: pw.CrossAxisAlignment.center,
+                      children: [
+                        pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text(
+                              'DIGITAL RECORD SEAL (FAA AC 120-78B)',
+                              style: pw.TextStyle(
+                                fontSize: 9,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.blue900,
+                              ),
+                            ),
+                            pw.SizedBox(height: 3),
+                            pw.Text(
+                              'Seal ID: $sealId',
+                              style: const pw.TextStyle(fontSize: 9),
+                            ),
+                            pw.Text(
+                              'Sealed UTC: ${(endorsement['signedAtUtc'] ?? '').toString().split('.').first}Z',
+                              style: const pw.TextStyle(
+                                fontSize: 8,
+                                color: PdfColors.grey700,
+                              ),
+                            ),
+                          ],
+                        ),
+                        pw.BarcodeWidget(
+                          barcode: pw.Barcode.qrCode(),
+                          data: qrData,
+                          width: 60,
+                          height: 60,
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
               ],
             ),
           );
@@ -995,7 +1162,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                 const Padding(
                   padding: EdgeInsets.all(16.0),
                   child: Text(
-                    "Add Endorsement",
+                    'Add Endorsement',
                     style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -1026,7 +1193,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
           );
         },
         icon: const Icon(Icons.add_task),
-        label: const Text("New Endorsement"),
+        label: const Text('New Endorsement'),
         backgroundColor: Colors.blueAccent,
         foregroundColor: Colors.white,
       ),
@@ -1044,12 +1211,12 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                       ),
                       const SizedBox(height: 16),
                       const Text(
-                        "Your Wallet is Empty",
+                        'Your Wallet is Empty',
                         style: TextStyle(fontSize: 18, color: Colors.white70),
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        "Create a digital signature or scan a paper record.",
+                        'Create a digital signature or scan a paper record.',
                         style: TextStyle(color: Colors.white54),
                       ),
                     ],
@@ -1060,16 +1227,16 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                   itemCount: _endorsements.length,
                   itemBuilder: (context, index) {
                     final end = _endorsements[index];
-                    final String scanPath =
-                        end['scanImagePath']?.toString() ?? '';
-                    final bool isScanned = scanPath.isNotEmpty;
-                    final bool hasScanFile =
+                    final scanPath = end['scanImagePath']?.toString() ?? '';
+                    final isScanned = scanPath.isNotEmpty;
+                    final hasScanFile =
                         isScanned && File(scanPath).existsSync();
+                    final hasSeal = _hasDigitalSeal(end);
+                    final reed = end['cfiReEndDate']?.toString() ?? '';
 
-                    final Color catColor = _getCategoryColor(end['typeTitle']);
-                    final IconData catIcon = _getCategoryIcon(end['typeTitle']);
-                    final bool isExpired =
-                        _isExpired(end['typeTitle'], end['date']);
+                    final catColor = _getCategoryColor(end['typeTitle']);
+                    final catIcon = _getCategoryIcon(end['typeTitle']);
+                    final isExpired = _isExpired(end['typeTitle'], end['date']);
 
                     return Card(
                       margin: const EdgeInsets.symmetric(
@@ -1121,34 +1288,82 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                               : catColor,
                                         ),
                                       ),
-                                      if (isExpired)
-                                        Padding(
-                                          padding:
-                                              const EdgeInsets.only(top: 6.0),
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 2,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: Colors.redAccent
-                                                  .withValues(alpha: 0.2),
-                                              borderRadius:
-                                                  BorderRadius.circular(4),
-                                              border: Border.all(
-                                                color: Colors.redAccent,
+                                      const SizedBox(height: 6),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 4,
+                                        children: [
+                                          if (isExpired)
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 2,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: Colors.redAccent
+                                                    .withValues(alpha: 0.2),
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                                border: Border.all(
+                                                  color: Colors.redAccent,
+                                                ),
+                                              ),
+                                              child: const Text(
+                                                'EXPIRED (OVER 90 DAYS)',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: Colors.redAccent,
+                                                ),
                                               ),
                                             ),
-                                            child: const Text(
-                                              'EXPIRED (OVER 90 DAYS)',
-                                              style: TextStyle(
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.bold,
-                                                color: Colors.redAccent,
+                                          if (hasSeal)
+                                            InkWell(
+                                              onTap: () =>
+                                                  _showSealInspectionDialog(
+                                                end,
+                                              ),
+                                              child: Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 6,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.green
+                                                      .withValues(alpha: 0.18),
+                                                  borderRadius:
+                                                      BorderRadius.circular(4),
+                                                  border: Border.all(
+                                                    color: Colors.green,
+                                                  ),
+                                                ),
+                                                child: const Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      Icons.verified_user,
+                                                      size: 11,
+                                                      color: Colors.green,
+                                                    ),
+                                                    SizedBox(width: 4),
+                                                    Text(
+                                                      'VERIFIED SEAL',
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        fontWeight:
+                                                            FontWeight.bold,
+                                                        color: Colors.green,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                        ),
+                                        ],
+                                      ),
                                     ],
                                   ),
                                 ),
@@ -1173,16 +1388,16 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                           context: context,
                                           builder: (c) => AlertDialog(
                                             title: const Text(
-                                              "Delete Endorsement?",
+                                              'Delete Endorsement?',
                                             ),
                                             content: const Text(
-                                              "This cannot be undone.",
+                                              'This cannot be undone.',
                                             ),
                                             actions: [
                                               TextButton(
                                                 onPressed: () =>
                                                     Navigator.pop(c),
-                                                child: const Text("Cancel"),
+                                                child: const Text('Cancel'),
                                               ),
                                               ElevatedButton(
                                                 style: ElevatedButton.styleFrom(
@@ -1194,8 +1409,8 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                                   _deleteEndorsement(end['id']);
                                                   Navigator.pop(c);
                                                 },
-                                                child: const Text("Delete"),
-                                              )
+                                                child: const Text('Delete'),
+                                              ),
                                             ],
                                           ),
                                         );
@@ -1216,7 +1431,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                   ),
                                   SizedBox(width: 8),
                                   Text(
-                                    "SCANNED PAPER RECORD",
+                                    'SCANNED PAPER RECORD',
                                     style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
@@ -1269,7 +1484,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                               Shadow(
                                                 color: Colors.black,
                                                 blurRadius: 10,
-                                              )
+                                              ),
                                             ],
                                           ),
                                         ),
@@ -1279,7 +1494,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                 )
                               else
                                 const Text(
-                                  "Scanned image file not found on this device.",
+                                  'Scanned image file not found on this device.',
                                   style: TextStyle(
                                     color: Colors.grey,
                                     fontStyle: FontStyle.italic,
@@ -1321,7 +1536,7 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                         ),
                                       ),
                                       Text(
-                                        "Cert: ${end['cfiNumber']}",
+                                        "Cert: ${end['cfiNumber']}${reed.isNotEmpty ? ' • REED: $reed' : ''}",
                                         style: const TextStyle(
                                           color: Colors.grey,
                                           fontSize: 12,
@@ -1342,10 +1557,10 @@ class _EndorsementsWalletScreenState extends State<EndorsementsWalletScreen> {
                                         File(end['signaturePath']),
                                         fit: BoxFit.contain,
                                       ),
-                                    )
+                                    ),
                                 ],
                               ),
-                            ]
+                            ],
                           ],
                         ),
                       ),

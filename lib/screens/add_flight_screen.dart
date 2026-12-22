@@ -1,22 +1,27 @@
 import 'dart:io';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:signature/signature.dart';
-import '../database/database_helper.dart';
-import '../models/flight_record.dart';
-import '../models/airport.dart';
-import '../data/airport_database.dart';
-import '../data/airport_api_service.dart';
-import '../data/weather_api_service.dart';
+import '../core/flight_time.dart';
+import '../core/solar_twilight.dart';
 import '../data/aircraft_api_service.dart';
+import '../data/airport_api_service.dart';
+import '../data/airport_database.dart';
+import '../data/weather_api_service.dart';
+import '../database/database_helper.dart';
 import '../managers/visibility_manager.dart';
+import '../models/airport.dart';
+import '../models/flight_record.dart';
 import '../widgets/decimal_time_field.dart';
 import 'visibility_settings_screen.dart';
 
+typedef FlightRow = Map<String, dynamic>;
+typedef FlightList = List<FlightRow>;
+
 class AddFlightScreen extends StatefulWidget {
-  final Map<String, dynamic>? existingFlight;
+  final FlightRow? existingFlight;
   const AddFlightScreen({super.key, this.existingFlight});
 
   @override
@@ -35,6 +40,11 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
 
   String? _apiFetchedClass;
   String? _apiFetchedEngine;
+  String? _correctionReason;
+
+  Airport? _resolvedFromAirport;
+  Airport? _resolvedToAirport;
+  bool _isCalculatingTwilight = false;
 
   bool _isStudent = false;
   bool _isInstructor = false;
@@ -43,7 +53,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
   bool _isSaving = false;
   String _lastTotalTime = '';
   String _lastNightTime = '';
-  List<Map<String, dynamic>> _allFlights = [];
+  FlightList _allFlights = [];
   DateTime _selectedDate = DateTime.now();
 
   // Controllers
@@ -135,7 +145,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
     return TimeOfDay(hour: int.parse(parts[0]), minute: int.parse(parts[1]));
   }
 
-  void _populateFieldsForEdit(Map<String, dynamic> f) {
+  void _populateFieldsForEdit(FlightRow f) {
     _existingFlightId = f['id'];
     _selectedDate = f['date'] != null
         ? (DateTime.tryParse(f['date'].toString()) ?? DateTime.now())
@@ -191,7 +201,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
     _approachTypeCtrls.clear();
     _approachDestCtrls.clear();
     for (int i = 1; i <= 3; i++) {
-      String appData = f['approach$i']?.toString() ?? '';
+      final appData = f['approach$i']?.toString() ?? '';
       if (appData.isNotEmpty) {
         final parts = appData.split(' ');
         _approachTypeCtrls.add(TextEditingController(text: parts[0]));
@@ -238,7 +248,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
   }
 
   void _autoFillAircraftTypeLocal() {
-    String currentTail = _tailController.text.trim().toUpperCase();
+    final currentTail = _tailController.text.trim().toUpperCase();
     if (currentTail.isNotEmpty) {
       try {
         final lastFlight = _allFlights.firstWhere(
@@ -246,11 +256,152 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
         );
         if (lastFlight.isNotEmpty && _typeController.text.isEmpty) {
           setState(
-              () => _typeController.text = lastFlight['aircraftType'] ?? '');
+            () => _typeController.text = lastFlight['aircraftType'] ?? '',
+          );
         }
-      } catch (_) {
-        // Silently allow manual aircraft type entry if tail is not in flight history.
+      } catch (_) {}
+    }
+  }
+
+  /// Resolves an airport first from offline DB, then via live API.
+  Future<Airport?> _resolveAirport(String code) async {
+    final clean = code.trim().toUpperCase();
+    if (clean.length < 3) return null;
+    final local = AirportDatabase.getAirportByCode(clean);
+    if (local != null) return local;
+    return AirportApiService.fetchAirportLive(clean);
+  }
+
+  /// Computes UTC departure & arrival DateTimes with proper midnight rollover.
+  List<DateTime> _buildUtcStartEnd(TimeOfDay startTod, TimeOfDay endTod) {
+    final startUtc = DateTime.utc(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+      startTod.hour,
+      startTod.minute,
+    );
+    var endUtc = DateTime.utc(
+      _selectedDate.year,
+      _selectedDate.month,
+      _selectedDate.day,
+      endTod.hour,
+      endTod.minute,
+    );
+    if (!endUtc.isAfter(startUtc)) {
+      endUtc = endUtc.add(const Duration(days: 1));
+    }
+    return [startUtc, endUtc];
+  }
+
+  /// Calculates NOAA great-circle civil twilight night time (14 CFR 1.1 / FCL.010).
+  Future<void> _calculateCivilTwilightNight({bool silent = false}) async {
+    if (_isLocked || _isCalculatingTwilight) return;
+
+    if (_blockOutTime == null || _blockInTime == null) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Set Block Out and Block In (Zulu) times first to calculate civil twilight night.',
+            ),
+            backgroundColor: Colors.orange,
+          ),
+        );
       }
+      return;
+    }
+
+    final fromCode = _fromController.text.trim().toUpperCase();
+    final toCode = _toController.text.trim().toUpperCase();
+    if (fromCode.length < 3 || toCode.length < 3) {
+      if (!silent && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Enter From and To airport codes to compute great-circle twilight.',
+            ),
+            backgroundColor: Colors.orange,
+          ),
+        );
+      }
+      return;
+    }
+
+    setState(() => _isCalculatingTwilight = true);
+
+    try {
+      Airport? fromApt = (_resolvedFromAirport?.code == fromCode)
+          ? _resolvedFromAirport
+          : await _resolveAirport(fromCode);
+      Airport? toApt = (_resolvedToAirport?.code == toCode)
+          ? _resolvedToAirport
+          : await _resolveAirport(toCode);
+
+      if (fromApt == null || toApt == null) {
+        if (!silent && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Airport coordinates not found for twilight calculation.',
+              ),
+              backgroundColor: Colors.orange,
+            ),
+          );
+        }
+        return;
+      }
+
+      _resolvedFromAirport = fromApt;
+      _resolvedToAirport = toApt;
+
+      final span = _buildUtcStartEnd(_blockOutTime!, _blockInTime!);
+      final result = SolarTwilight.calculateGreatCircleNight(
+        depLat: fromApt.lat,
+        depLon: fromApt.lon,
+        arrLat: toApt.lat,
+        arrLon: toApt.lon,
+        startUtc: span[0],
+        endUtc: span[1],
+      );
+
+      if (!mounted) return;
+
+      final nightDec =
+          FlightTime.formatTotalDecimal([result.civilTwilightNightMin]);
+      final nightHm = FlightTime.formatHHMM(result.civilTwilightNightMin);
+
+      setState(() {
+        _nightController.text =
+            result.civilTwilightNightMin > 0 ? nightDec : '';
+        if (result.qualifiesForNightCurrencyLanding &&
+            _nightLdgController.text.isEmpty) {
+          _nightLdgController.text = '1';
+          if (_dayLdgController.text == '1' &&
+              result.civilTwilightNightMin == result.totalDurationMin) {
+            _dayLdgController.text = '';
+          }
+        }
+        _calculateAutoFills();
+      });
+
+      if (!silent) {
+        final currencyNote = result.qualifiesForNightCurrencyLanding
+            ? ' • Arrival qualifies for 61.57(b) night landing'
+            : '';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              result.civilTwilightNightMin > 0
+                  ? 'Civil twilight night: $nightDec hrs ($nightHm)$currencyNote'
+                  : 'Daylight flight (0.0 hrs civil twilight night)',
+            ),
+            backgroundColor: Colors.indigoAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isCalculatingTwilight = false);
     }
   }
 
@@ -261,20 +412,20 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
 
     // 1. Prioritize Block Time (Clock Math)
     if (_blockOutTime != null && _blockInTime != null) {
-      int startMin = _blockOutTime!.hour * 60 + _blockOutTime!.minute;
-      int endMin = _blockInTime!.hour * 60 + _blockInTime!.minute;
+      final startMin = _blockOutTime!.hour * 60 + _blockOutTime!.minute;
+      final endMin = _blockInTime!.hour * 60 + _blockInTime!.minute;
 
       int diffMin = endMin - startMin;
-      if (diffMin < 0) {
+      if (diffMin <= 0) {
         diffMin += 1440;
       }
-      calculatedDecimal = diffMin / 60.0;
+      calculatedDecimal = FlightTime.minutesToDecimalDouble(diffMin);
     }
     // 2. Fallback to Hobbs if Block Times are blank
     else if (_hobbsStartController.text.isNotEmpty &&
         _hobbsEndController.text.isNotEmpty) {
-      double? start = double.tryParse(_hobbsStartController.text);
-      double? end = double.tryParse(_hobbsEndController.text);
+      final start = double.tryParse(_hobbsStartController.text);
+      final end = double.tryParse(_hobbsEndController.text);
       if (start != null && end != null && end >= start) {
         calculatedDecimal = end - start;
       }
@@ -282,15 +433,15 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
     // 3. Fallback to Tach if both Block and Hobbs are blank
     else if (_tachStartController.text.isNotEmpty &&
         _tachEndController.text.isNotEmpty) {
-      double? start = double.tryParse(_tachStartController.text);
-      double? end = double.tryParse(_tachEndController.text);
+      final start = double.tryParse(_tachStartController.text);
+      final end = double.tryParse(_tachEndController.text);
       if (start != null && end != null && end >= start) {
         calculatedDecimal = end - start;
       }
     }
 
     if (calculatedDecimal != null) {
-      String newTimeStr = calculatedDecimal.toStringAsFixed(1);
+      final newTimeStr = calculatedDecimal.toStringAsFixed(1);
       if (_totalTimeController.text != newTimeStr) {
         _totalTimeController.text = newTimeStr;
       }
@@ -300,12 +451,12 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
   void _calculateAutoFills() {
     if (_isLocked) return;
 
-    double t = double.tryParse(_totalTimeController.text) ?? 0.0;
-    double d = double.tryParse(_distanceController.text) ?? 0.0;
-    double n = double.tryParse(_nightController.text) ?? 0.0;
+    final t = double.tryParse(_totalTimeController.text) ?? 0.0;
+    final d = double.tryParse(_distanceController.text) ?? 0.0;
+    final n = double.tryParse(_nightController.text) ?? 0.0;
 
-    String currentTotal = _totalTimeController.text.trim();
-    String currentNight = _nightController.text.trim();
+    final currentTotal = _totalTimeController.text.trim();
+    final currentNight = _nightController.text.trim();
 
     setState(() {
       if (_loggedRole == 'PIC' &&
@@ -350,13 +501,13 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
       _lastTotalTime = currentTotal;
       _lastNightTime = currentNight;
 
-      String from = _fromController.text.trim();
-      String to = _toController.text.trim();
+      final from = _fromController.text.trim();
+      final to = _toController.text.trim();
 
       if (from.length >= 3 && to.length >= 3) {
-        bool isDayLdgClearable =
+        final isDayLdgClearable =
             _dayLdgController.text.isEmpty || _dayLdgController.text == '1';
-        bool isNightLdgClearable =
+        final isNightLdgClearable =
             _nightLdgController.text.isEmpty || _nightLdgController.text == '1';
 
         if (isDayLdgClearable && isNightLdgClearable) {
@@ -377,19 +528,16 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
 
   Future<void> _calculateDistance() async {
     if (_isLocked) return;
-    String fromCode = _fromController.text.trim().toUpperCase();
-    String toCode = _toController.text.trim().toUpperCase();
-    Airport? fromAirport = AirportDatabase.getAirportByCode(fromCode);
-    Airport? toAirport = AirportDatabase.getAirportByCode(toCode);
-    if (fromAirport == null && fromCode.length >= 3) {
-      fromAirport = await AirportApiService.fetchAirportLive(fromCode);
-    }
-    if (toAirport == null && toCode.length >= 3) {
-      toAirport = await AirportApiService.fetchAirportLive(toCode);
-    }
+    final fromCode = _fromController.text.trim().toUpperCase();
+    final toCode = _toController.text.trim().toUpperCase();
+    final fromAirport = await _resolveAirport(fromCode);
+    final toAirport = await _resolveAirport(toCode);
+
+    if (fromAirport != null) _resolvedFromAirport = fromAirport;
+    if (toAirport != null) _resolvedToAirport = toAirport;
 
     if (fromAirport != null && toAirport != null && mounted) {
-      double dist = Airport.calculateDistanceNM(fromAirport, toAirport);
+      final dist = Airport.calculateDistanceNM(fromAirport, toAirport);
       setState(() {
         _distanceController.text = dist.toStringAsFixed(1);
         _calculateAutoFills();
@@ -400,13 +548,66 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
   void _calculateDuty() {
     if (_isLocked) return;
     if (_onDutyTime != null && _offDutyTime != null) {
-      int startMin = _onDutyTime!.hour * 60 + _onDutyTime!.minute;
-      int endMin = _offDutyTime!.hour * 60 + _offDutyTime!.minute;
-      int diff = (endMin - startMin < 0)
+      final startMin = _onDutyTime!.hour * 60 + _onDutyTime!.minute;
+      final endMin = _offDutyTime!.hour * 60 + _offDutyTime!.minute;
+      final diff = (endMin - startMin < 0)
           ? (endMin - startMin + 1440)
           : (endMin - startMin);
       _totalDutyController.text = (diff / 60.0).toStringAsFixed(2);
     }
+  }
+
+  Future<void> _promptUnlockSignedFlight() async {
+    final reasonCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Unlock Signed Flight?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Per FAA AC 120-78B, editing a signed entry invalidates the previous signature and logs a correction note in your audit history.',
+              style: TextStyle(fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: reasonCtrl,
+              decoration: const InputDecoration(
+                labelText: 'Correction Reason (optional)',
+                hintText: 'e.g., Corrected Hobbs ending time',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Unlock & Clear Signature'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && mounted) {
+      setState(() {
+        _correctionReason = reasonCtrl.text.trim().isEmpty
+            ? 'Signed flight unlocked and amended'
+            : reasonCtrl.text.trim();
+        _existingSignaturePath = null;
+      });
+    }
+    reasonCtrl.dispose();
   }
 
   String? _formatTime(TimeOfDay? time) {
@@ -416,11 +617,35 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
 
   String _getApproachStr(int index) {
     if (index < _approachTypeCtrls.length) {
-      String t = _approachTypeCtrls[index].text.trim();
-      String d = _approachDestCtrls[index].text.trim();
+      final t = _approachTypeCtrls[index].text.trim();
+      final d = _approachDestCtrls[index].text.trim();
       if (t.isNotEmpty || d.isNotEmpty) return '$t $d'.trim();
     }
     return '';
+  }
+
+  Future<void> _saveWeatherSnapshots(
+    int flightId,
+    List<FlightRow> snapshots,
+  ) async {
+    if (snapshots.isEmpty) return;
+    try {
+      final db = await DatabaseHelper.instance.database;
+      for (final snap in snapshots) {
+        await db.insert('weather_snapshots', {
+          'flightId': flightId,
+          'stationIcao': snap['stationIcao'],
+          'phase': snap['phase'],
+          'observedUtc': snap['observedUtc'],
+          'rawMetar': snap['rawMetar'],
+          'rawTaf': snap['rawTaf'],
+          'flightCategory': snap['flightCategory'],
+          'crosswindKt': null,
+        });
+      }
+    } catch (e) {
+      debugPrint('Weather snapshot save skipped: $e');
+    }
   }
 
   Future<void> _saveFlight() async {
@@ -430,6 +655,8 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
       setState(() => _isSaving = true);
 
       try {
+        final List<FlightRow> weatherSnapshotsToSave = [];
+
         if (_autoFetchWeather &&
             _fromController.text.isNotEmpty &&
             !_remarksController.text.contains('DEP:')) {
@@ -439,43 +666,45 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
             );
           }
 
-          TimeOfDay depTarget;
-          TimeOfDay arrTarget;
+          DateTime depUtc;
+          DateTime arrUtc;
 
           if (_blockOutTime != null && _blockInTime != null) {
-            depTarget = _blockOutTime!;
-            arrTarget = _blockInTime!;
+            // Block times are entered in Zulu (UTC)
+            final span = _buildUtcStartEnd(_blockOutTime!, _blockInTime!);
+            depUtc = span[0];
+            arrUtc = span[1];
           } else if (_onDutyTime != null && _offDutyTime != null) {
-            int startMins = (_onDutyTime!.hour * 60) + _onDutyTime!.minute + 60;
-            depTarget =
-                TimeOfDay(hour: (startMins ~/ 60) % 24, minute: startMins % 60);
-            int endMins = (_offDutyTime!.hour * 60) + _offDutyTime!.minute - 30;
-            if (endMins < 0) endMins += 1440;
-            arrTarget =
-                TimeOfDay(hour: (endMins ~/ 60) % 24, minute: endMins % 60);
+            // Duty times are entered in Zulu (UTC)
+            final span = _buildUtcStartEnd(_onDutyTime!, _offDutyTime!);
+            depUtc = span[0].add(const Duration(minutes: 60));
+            arrUtc = span[1].subtract(const Duration(minutes: 30));
+            if (arrUtc.isBefore(depUtc)) arrUtc = span[1];
           } else {
-            double totalH = double.tryParse(_totalTimeController.text) ?? 1.0;
-            int totalMins = (totalH * 60).toInt();
-            DateTime now = DateTime.now();
-            arrTarget = TimeOfDay(hour: now.hour, minute: now.minute);
-            int depMins = (now.hour * 60) + now.minute - totalMins;
-            if (depMins < 0) depMins += 1440;
-            depTarget =
-                TimeOfDay(hour: (depMins ~/ 60) % 24, minute: depMins % 60);
+            // Fallback: use current UTC clock anchored to selected date
+            final totalMin =
+                FlightTime.parseToMinutes(_totalTimeController.text);
+            final durationMin = totalMin > 0 ? totalMin : 60;
+            final nowUtc = DateTime.now().toUtc();
+            arrUtc = DateTime.utc(
+              _selectedDate.year,
+              _selectedDate.month,
+              _selectedDate.day,
+              nowUtc.hour,
+              nowUtc.minute,
+            );
+            depUtc = arrUtc.subtract(Duration(minutes: durationMin));
           }
 
-          int rawStart = depTarget.hour * 60 + depTarget.minute;
-          int rawEnd = arrTarget.hour * 60 + arrTarget.minute;
-          if (rawEnd < rawStart) rawEnd += 1440;
-          int midMinutes = rawStart + ((rawEnd - rawStart) ~/ 2);
-          TimeOfDay midTarget =
-              TimeOfDay(hour: (midMinutes ~/ 60) % 24, minute: midMinutes % 60);
+          final midUtc = depUtc.add(
+            Duration(seconds: arrUtc.difference(depUtc).inSeconds ~/ 2),
+          );
 
-          Set<String> routeAirports = {};
+          final Set<String> routeAirports = {};
           if (_routeController.text.isNotEmpty) {
             final parts = _routeController.text.split(RegExp(r'[\s,\-]+'));
-            for (var p in parts) {
-              String cleanP = p.trim().toUpperCase();
+            for (final p in parts) {
+              final cleanP = p.trim().toUpperCase();
               if (cleanP.length >= 3 &&
                   cleanP != _fromController.text.toUpperCase() &&
                   cleanP != _toController.text.toUpperCase()) {
@@ -484,55 +713,61 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
             }
           }
 
-          String? depWeather = await WeatherApiService.getHistoricalMetar(
+          final depSnap = await WeatherApiService.fetchStructuredSnapshot(
             _fromController.text,
-            _selectedDate,
-            depTarget,
+            depUtc,
           );
-          String? depTaf = await WeatherApiService.getHistoricalTaf(
-            _fromController.text,
-            _selectedDate,
-            depTarget,
-          );
-          List<String> midWeathers = [];
-          for (String apt in routeAirports) {
-            String? w = await WeatherApiService.getHistoricalMetar(
-              apt,
-              _selectedDate,
-              midTarget,
-            );
+          if (depSnap != null) {
+            weatherSnapshotsToSave.add({
+              'stationIcao': depSnap.stationIcao,
+              'phase': 'DEPARTURE',
+              'observedUtc': depSnap.observedUtc.toIso8601String(),
+              'rawMetar': depSnap.rawMetar,
+              'rawTaf': depSnap.rawTaf,
+              'flightCategory': depSnap.flightCategory,
+            });
+          }
+
+          final List<String> midWeathers = [];
+          for (final apt in routeAirports) {
+            final w =
+                await WeatherApiService.getHistoricalMetarUtc(apt, midUtc);
             if (w != null) midWeathers.add(w);
           }
-          String? arrWeather = _toController.text.isNotEmpty
-              ? await WeatherApiService.getHistoricalMetar(
+
+          final arrSnap = _toController.text.isNotEmpty
+              ? await WeatherApiService.fetchStructuredSnapshot(
                   _toController.text,
-                  _selectedDate,
-                  arrTarget,
+                  arrUtc,
                 )
               : null;
-          String? arrTaf = _toController.text.isNotEmpty
-              ? await WeatherApiService.getHistoricalTaf(
-                  _toController.text,
-                  _selectedDate,
-                  arrTarget,
-                )
-              : null;
+          if (arrSnap != null) {
+            weatherSnapshotsToSave.add({
+              'stationIcao': arrSnap.stationIcao,
+              'phase': 'ARRIVAL',
+              'observedUtc': arrSnap.observedUtc.toIso8601String(),
+              'rawMetar': arrSnap.rawMetar,
+              'rawTaf': arrSnap.rawTaf,
+              'flightCategory': arrSnap.flightCategory,
+            });
+          }
 
           String newRemarks = _remarksController.text;
-          if (depWeather != null) {
-            newRemarks += '${newRemarks.isEmpty ? '' : '\n\n'}DEP: $depWeather';
+          if (depSnap?.rawMetar != null) {
+            newRemarks +=
+                '${newRemarks.isEmpty ? '' : '\n\n'}DEP: ${depSnap!.rawMetar}';
           }
-          if (depTaf != null) {
-            newRemarks += '\nDEP TAF: $depTaf';
+          if (depSnap?.rawTaf != null) {
+            newRemarks += '\nDEP TAF: ${depSnap!.rawTaf}';
           }
-          for (String mw in midWeathers) {
+          for (final mw in midWeathers) {
             newRemarks += '\nENR: $mw';
           }
-          if (arrWeather != null) {
-            newRemarks += '\nARR: $arrWeather';
+          if (arrSnap?.rawMetar != null) {
+            newRemarks += '\nARR: ${arrSnap!.rawMetar}';
           }
-          if (arrTaf != null) {
-            newRemarks += '\nARR TAF: $arrTaf';
+          if (arrSnap?.rawTaf != null) {
+            newRemarks += '\nARR TAF: ${arrSnap!.rawTaf}';
           }
 
           _remarksController.text = newRemarks.trim();
@@ -544,9 +779,8 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
           final Uint8List? sigBytes = await _sigController.toPngBytes();
           if (sigBytes != null) {
             final directory = await getApplicationDocumentsDirectory();
-            final String timestamp =
-                DateTime.now().millisecondsSinceEpoch.toString();
-            final File imageFile = File('${directory.path}/sig_$timestamp.png');
+            final timestamp = DateTime.now().millisecondsSinceEpoch.toString();
+            final imageFile = File('${directory.path}/sig_$timestamp.png');
             await imageFile.writeAsBytes(sigBytes);
             finalSignaturePath = imageFile.path;
           }
@@ -555,7 +789,6 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
         final tailUpper = _tailController.text.trim().toUpperCase();
         final typeUpper = _typeController.text.trim().toUpperCase();
 
-        // Resolve aircraft class, engine type, and endorsement flags from Hangar
         String aircraftClass =
             widget.existingFlight?['aircraftClass']?.toString() ??
                 _apiFetchedClass ??
@@ -589,7 +822,6 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
             }
           }
 
-          // If new tail was auto-filled via RapidAPI, seed its model before insertFlight
           if (!foundInHangar &&
               typeUpper.isNotEmpty &&
               (_apiFetchedClass != null || _apiFetchedEngine != null)) {
@@ -664,10 +896,19 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
           instructorSignaturePath: finalSignaturePath,
         );
 
+        int savedId;
         if (_existingFlightId != null) {
-          await DatabaseHelper.instance.updateFlight(newFlight);
+          await DatabaseHelper.instance.updateFlight(
+            newFlight,
+            correctionReason: _correctionReason,
+          );
+          savedId = _existingFlightId!;
         } else {
-          await DatabaseHelper.instance.insertFlight(newFlight);
+          savedId = await DatabaseHelper.instance.insertFlight(newFlight);
+        }
+
+        if (savedId > 0 && weatherSnapshotsToSave.isNotEmpty) {
+          await _saveWeatherSnapshots(savedId, weatherSnapshotsToSave);
         }
 
         if (mounted) Navigator.pop(context, true);
@@ -687,10 +928,10 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
 
   @override
   void dispose() {
-    for (var c in _approachTypeCtrls) {
+    for (final c in _approachTypeCtrls) {
       c.dispose();
     }
-    for (var c in _approachDestCtrls) {
+    for (final c in _approachDestCtrls) {
       c.dispose();
     }
     _tailController.removeListener(_autoFillAircraftTypeLocal);
@@ -746,9 +987,9 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
     }
     final isEditing = _existingFlightId != null;
 
-    double dualReceivedHours =
+    final dualReceivedHours =
         double.tryParse(_dualReceivedController.text) ?? 0.0;
-    bool showInstructorFields = dualReceivedHours > 0;
+    final showInstructorFields = dualReceivedHours > 0;
 
     final availableRules = [
       'Part 91',
@@ -764,7 +1005,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
         actions: [
           IconButton(
             icon: const Icon(Icons.tune),
-            tooltip: "Customize Fields",
+            tooltip: 'Customize Fields',
             onPressed: () async {
               await Navigator.push(
                 context,
@@ -774,7 +1015,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
               );
               _loadVisibilitySettings();
             },
-          )
+          ),
         ],
       ),
       body: Form(
@@ -797,7 +1038,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                     SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        "This flight is digitally signed and locked. To make edits, you must clear the signature below.",
+                        'This flight is digitally signed and locked. To make edits, unlock and record a correction reason below.',
                         style: TextStyle(color: Colors.white, fontSize: 13),
                       ),
                     ),
@@ -805,7 +1046,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                 ),
               ),
             ListTile(
-              title: Text("Date: ${_selectedDate.toString().split(' ')[0]}"),
+              title: Text('Date: ${_selectedDate.toString().split(' ')[0]}'),
               trailing: const Icon(Icons.calendar_today),
               onTap: _isLocked
                   ? null
@@ -930,13 +1171,13 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                       isNumber: true,
                     ),
                   ),
-                ]
+                ],
               ],
             ),
             const Padding(
               padding: EdgeInsets.only(top: 16, bottom: 8),
               child: Text(
-                "Role",
+                'Role',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.blueAccent,
@@ -956,8 +1197,9 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                   value: _loggedRole,
                   isExpanded: true,
                   items: ['PIC', 'SIC', 'Safety Pilot', 'Instructor', 'Student']
-                      .map((val) =>
-                          DropdownMenuItem(value: val, child: Text(val)))
+                      .map(
+                        (val) => DropdownMenuItem(value: val, child: Text(val)),
+                      )
                       .toList(),
                   onChanged: _isLocked
                       ? null
@@ -975,7 +1217,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
             const Padding(
               padding: EdgeInsets.only(top: 16, bottom: 8),
               child: Text(
-                "Times & Engine",
+                'Times & Engine',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Colors.blueAccent,
@@ -987,7 +1229,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                 children: [
                   Expanded(
                     child: _buildTimePickerField(
-                      'Block Out',
+                      'Block Out (UTC)',
                       _blockOutTime,
                       () async {
                         final time = await showTimePicker(
@@ -1005,6 +1247,10 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                             _blockOutTime = time;
                             _calculateAutoTotal();
                           });
+                          if (_blockInTime != null &&
+                              _nightController.text.isEmpty) {
+                            _calculateCivilTwilightNight(silent: true);
+                          }
                         }
                       },
                     ),
@@ -1012,7 +1258,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: _buildTimePickerField(
-                      'Block In',
+                      'Block In (UTC)',
                       _blockInTime,
                       () async {
                         final time = await showTimePicker(
@@ -1030,6 +1276,10 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                             _blockInTime = time;
                             _calculateAutoTotal();
                           });
+                          if (_blockOutTime != null &&
+                              _nightController.text.isEmpty) {
+                            _calculateCivilTwilightNight(silent: true);
+                          }
                         }
                       },
                     ),
@@ -1085,8 +1335,11 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
             ),
             _buildVisibleRow(
               _visibleFields.contains('night')
-                  ? _buildTextField(_nightController, 'Night',
-                      isTimeField: true)
+                  ? _buildTextField(
+                      _nightController,
+                      'Night',
+                      isTimeField: true,
+                    )
                   : null,
               _visibleFields.contains('nightXc')
                   ? _buildTextField(
@@ -1096,13 +1349,37 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                     )
                   : null,
             ),
+            if (_visibleFields.contains('night') && !_isLocked)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: _isCalculatingTwilight
+                      ? null
+                      : () => _calculateCivilTwilightNight(silent: false),
+                  icon: _isCalculatingTwilight
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(
+                          Icons.nights_stay_outlined,
+                          size: 18,
+                          color: Colors.indigoAccent,
+                        ),
+                  label: const Text(
+                    'Auto-Calc Night (Civil Twilight)',
+                    style: TextStyle(color: Colors.indigoAccent, fontSize: 13),
+                  ),
+                ),
+              ),
             if (_visibleFields.contains('dualGiven') ||
                 _visibleFields.contains('dualReceived') ||
                 _visibleFields.contains('instructorDetails')) ...[
               const Padding(
                 padding: EdgeInsets.only(top: 16, bottom: 8),
                 child: Text(
-                  "Training",
+                  'Training',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.blueAccent,
@@ -1133,7 +1410,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                 const Padding(
                   padding: EdgeInsets.only(top: 12, bottom: 4),
                   child: Text(
-                    "Instructor Signature",
+                    'Instructor Signature',
                     style: TextStyle(color: Colors.grey, fontSize: 16),
                   ),
                 ),
@@ -1150,11 +1427,11 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                   Align(
                     alignment: Alignment.centerRight,
                     child: TextButton.icon(
-                      onPressed: () =>
-                          setState(() => _existingSignaturePath = null),
-                      icon: const Icon(Icons.clear, color: Colors.redAccent),
+                      onPressed: _promptUnlockSignedFlight,
+                      icon:
+                          const Icon(Icons.lock_open, color: Colors.redAccent),
                       label: const Text(
-                        "Clear & Resign",
+                        'Unlock & Clear Signature',
                         style: TextStyle(color: Colors.redAccent),
                       ),
                     ),
@@ -1176,10 +1453,10 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                     child: TextButton.icon(
                       onPressed: () => _sigController.clear(),
                       icon: const Icon(Icons.undo),
-                      label: const Text("Clear Canvas"),
+                      label: const Text('Clear Canvas'),
                     ),
                   ),
-                ]
+                ],
               ],
             ],
             if (_visibleFields.contains('actualInstrument') ||
@@ -1188,7 +1465,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
               const Padding(
                 padding: EdgeInsets.only(top: 16, bottom: 8),
                 child: Text(
-                  "Instrument & Sim",
+                  'Instrument & Sim',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.blueAccent,
@@ -1241,8 +1518,12 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                               value: _selectedSimType,
                               isExpanded: true,
                               items: ['FFS', 'FTD', 'AATD', 'BATD', 'PCATD']
-                                  .map((val) => DropdownMenuItem(
-                                      value: val, child: Text(val)))
+                                  .map(
+                                    (val) => DropdownMenuItem(
+                                      value: val,
+                                      child: Text(val),
+                                    ),
+                                  )
                                   .toList(),
                               onChanged: _isLocked
                                   ? null
@@ -1263,7 +1544,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                 const Padding(
                   padding: EdgeInsets.only(top: 16, bottom: 8),
                   child: Text(
-                    "Approaches & Holds",
+                    'Approaches & Holds',
                     style: TextStyle(
                       fontWeight: FontWeight.bold,
                       color: Colors.blueAccent,
@@ -1321,7 +1602,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                                       });
                                     },
                             ),
-                          )
+                          ),
                       ],
                     ),
                   ),
@@ -1336,7 +1617,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                         });
                       },
                       icon: const Icon(Icons.add_circle_outline),
-                      label: const Text("Add Approach"),
+                      label: const Text('Add Approach'),
                     ),
                   ),
               ],
@@ -1345,7 +1626,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
               const Padding(
                 padding: EdgeInsets.only(top: 16, bottom: 8),
                 child: Text(
-                  "Landings",
+                  'Landings',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.blueAccent,
@@ -1380,7 +1661,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
               const Padding(
                 padding: EdgeInsets.only(top: 16, bottom: 8),
                 child: Text(
-                  "Duty Status",
+                  'Duty Status',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.blueAccent,
@@ -1402,8 +1683,10 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                       value: _selectedFlightRule,
                       isExpanded: true,
                       items: availableRules
-                          .map((val) =>
-                              DropdownMenuItem(value: val, child: Text(val)))
+                          .map(
+                            (val) =>
+                                DropdownMenuItem(value: val, child: Text(val)),
+                          )
                           .toList(),
                       onChanged: _isLocked
                           ? null
@@ -1429,7 +1712,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                   children: [
                     Expanded(
                       child: _buildTimePickerField(
-                        'On Duty',
+                        'On Duty (UTC)',
                         _onDutyTime,
                         () async {
                           final time = await showTimePicker(
@@ -1454,7 +1737,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: _buildTimePickerField(
-                        'Off Duty',
+                        'Off Duty (UTC)',
                         _offDutyTime,
                         () async {
                           final time = await showTimePicker(
@@ -1489,7 +1772,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
               const Padding(
                 padding: EdgeInsets.only(top: 16, bottom: 8),
                 child: Text(
-                  "Notes",
+                  'Notes',
                   style: TextStyle(
                     fontWeight: FontWeight.bold,
                     color: Colors.blueAccent,
@@ -1533,7 +1816,7 @@ class _AddFlightScreenState extends State<AddFlightScreen> {
     TimeOfDay? time,
     VoidCallback onTap,
   ) {
-    String formattedTime = time != null
+    final formattedTime = time != null
         ? '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}Z'
         : 'Select Time';
     return Padding(
