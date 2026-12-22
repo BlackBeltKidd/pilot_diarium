@@ -947,6 +947,65 @@ class DatabaseHelper {
     ''');
   }
 
+  Future<void> ensureFratTableExists() async {
+    final db = await instance.database;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS frat_assessments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        assessedAtUtc TEXT NOT NULL,
+        destinationIcao TEXT,
+        aircraftType TEXT,
+        pilotScore INTEGER NOT NULL,
+        aircraftScore INTEGER NOT NULL,
+        environmentScore INTEGER NOT NULL,
+        externalPressureScore INTEGER NOT NULL,
+        totalScore INTEGER NOT NULL,
+        riskBand TEXT NOT NULL,
+        rawMetar TEXT,
+        breachedMinimumsJson TEXT NOT NULL DEFAULT '[]',
+        mitigationsText TEXT
+      )
+    ''');
+  }
+
+  Future<int> insertFratAssessment(Map<String, dynamic> data) async {
+    await ensureFratTableExists();
+    final db = await instance.database;
+    return await db.insert('frat_assessments', data);
+  }
+
+  Future<List<Map<String, dynamic>>> getRecentFratAssessments(
+      {int limit = 10}) async {
+    await ensureFratTableExists();
+    final db = await instance.database;
+    return await db.query(
+      'frat_assessments',
+      orderBy: 'id DESC',
+      limit: limit,
+    );
+  }
+
+  Future<List<Map<String, dynamic>>> getWeatherSnapshotsForFlight(
+      int flightId) async {
+    final db = await instance.database;
+    return await db.query(
+      'weather_snapshots',
+      where: 'flightId = ?',
+      whereArgs: [flightId],
+      orderBy: 'id ASC',
+    );
+  }
+
+  Future<int> updateDiaryReflection(int flightId, String reflection) async {
+    final db = await instance.database;
+    return await db.update(
+      'flights',
+      {'diaryReflection': reflection},
+      where: 'id = ?',
+      whereArgs: [flightId],
+    );
+  }
+
   Future<void> closeDB() async {
     final db = await instance.database;
     await db.close();

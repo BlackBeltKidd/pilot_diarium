@@ -1,8 +1,9 @@
-import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
+import '../core/flight_time.dart';
+import '../core/rating_progress.dart';
 import '../database/database_helper.dart';
 
 class Faa8710Screen extends StatefulWidget {
@@ -14,90 +15,15 @@ class Faa8710Screen extends StatefulWidget {
 
 class _Faa8710ScreenState extends State<Faa8710Screen> {
   bool _isLoading = true;
-
-  // 1. EXACT FAA CATEGORIES (ROWS)
-  final List<String> _categories = [
-    'Airplanes',
-    'Rotorcraft',
-    'Powered Lift',
-    'Gliders',
-    'Lighter than Air',
-    'FFS (Simulator)',
-    'FTD',
-    'ATD',
-    'Power-Parachute',
-  ];
-
-  late Map<String, Map<String, double>> _grid;
-
-  // Additional 61.159 breakdown
-  final Map<String, double> _classHours = {
-    'Airplane - SEL PIC': 0,
-    'Airplane - SES PIC': 0,
-    'Airplane - MEL PIC': 0,
-    'Airplane - MES PIC': 0,
-    'Airplane - SEL SIC': 0,
-    'Airplane - SES SIC': 0,
-    'Airplane - MEL SIC': 0,
-    'Airplane - MES SIC': 0,
-    'Airplane - SEL Instruct Rcvd': 0,
-    'Airplane - SES Instruct Rcvd': 0,
-    'Airplane - MEL Instruct Rcvd': 0,
-    'Airplane - MES Instruct Rcvd': 0,
-    'Rotorcraft - HEL': 0,
-    'Rotorcraft - GYRO': 0,
-    'LTA - Balloon': 0,
-    'LTA - Airship': 0,
-    'FFS ME': 0,
-    'FTD ME': 0,
-    'ATD ME': 0,
-    'FFS SE': 0,
-    'FTD SE': 0,
-    'ATD SE': 0,
-  };
+  late Faa8710Summary _summary;
+  String _selectedRatingId = 'ir';
 
   @override
   void initState() {
     super.initState();
-    _grid = {for (var c in _categories) c: _emptyStats()};
     _calculate8710();
   }
 
-  // EXACT FAA CONDITIONS (COLUMNS)
-  static Map<String, double> _emptyStats() => {
-        'Total': 0,
-        'Dual': 0,
-        'Solo': 0,
-        'PIC': 0,
-        'SIC': 0,
-        'XC_Dual': 0,
-        'XC_Solo': 0,
-        'XC_PIC': 0,
-        'XC_SIC': 0,
-        'Inst': 0,
-        'Night_Dual': 0,
-        'Night_TOL': 0,
-        'Night_PIC': 0,
-        'Night_SIC': 0,
-        'Night_TOL_PIC': 0,
-        'Night_TOL_SIC': 0,
-        'SEL': 0,
-        'MEL': 0,
-        'SES': 0,
-        'MES': 0,
-        'Flights': 0,
-        'Aero_Tows': 0,
-        'Ground_Launches': 0,
-        'Powered_Launches': 0,
-      };
-
-  void _add(String cat, String stat, double val) {
-    if (val > 0 && _grid[cat] != null) {
-      _grid[cat]![stat] = _grid[cat]![stat]! + val;
-    }
-  }
-
-  // --- THE INVALID CELL LOGIC ---
   bool _isValid(String cat, String colId) {
     if (cat == 'FFS (Simulator)' || cat == 'FTD' || cat == 'ATD') {
       if (!['Total', 'Dual', 'Inst'].contains(colId)) {
@@ -118,227 +44,39 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
   }
 
   Future<void> _calculate8710() async {
-    _grid = {for (var c in _categories) c: _emptyStats()};
-    for (final key in _classHours.keys) {
-      _classHours[key] = 0;
-    }
-
     final flights = await DatabaseHelper.instance.getAllFlightsRaw();
+    final computed = RatingProgressEngine.compute(flights);
 
-    for (var f in flights) {
-      String acClass = (f['aircraftClass']?.toString() ?? '').toLowerCase();
-      String acType = (f['aircraftType']?.toString() ?? '').toLowerCase();
-
-      String cat = 'Airplanes';
-      if (acClass.contains('rotor') ||
-          acClass.contains('heli') ||
-          acClass.contains('gyro')) {
-        cat = 'Rotorcraft';
-      } else if (acClass.contains('powered-lift') ||
-          acClass.contains('powered lift')) {
-        cat = 'Powered Lift';
-      } else if (acClass.contains('glider')) {
-        cat = 'Gliders';
-      } else if (acClass.contains('lighter') ||
-          acClass.contains('balloon') ||
-          acClass.contains('airship')) {
-        cat = 'Lighter than Air';
-      } else if (acClass.contains('parachute') || acClass.contains('weight')) {
-        cat = 'Power-Parachute';
-      }
-
-      double total = _parse(f['totalTime']);
-      double dual = _parse(f['dualReceived']);
-      double solo = _parse(f['solo']);
-      double pic = _parse(f['pic']);
-      double sic = _parse(f['sic']);
-      double xc = _parse(f['crossCountry']);
-      double inst =
-          _parse(f['actualInstrument']) + _parse(f['simulatedInstrument']);
-      double night = _parse(f['night']);
-      double sim = _parse(f['simulator']);
-      double nightTols =
-          _parse(f['nightTakeoffs']) + _parse(f['nightLandings']);
-
-      bool isAMEL = acClass.contains('multi') && acClass.contains('land');
-      bool isASEL = acClass.contains('single') && acClass.contains('land');
-      bool isAMES = acClass.contains('multi') && acClass.contains('sea');
-      bool isASES = acClass.contains('single') && acClass.contains('sea');
-
-      final bool isSimFlight = sim > 0 || acClass.contains('sim');
-
-      if (!isSimFlight) {
-        if (total > 0) {
-          _add(cat, 'Total', total);
-          _add(cat, 'Dual', dual);
-          _add(cat, 'Solo', solo);
-          _add(cat, 'PIC', pic);
-          _add(cat, 'SIC', sic);
-          _add(cat, 'Inst', inst);
-          _add(cat, 'Flights', 1.0);
-
-          if (cat == 'Airplanes') {
-            if (isASEL) {
-              _add(cat, 'SEL', total);
-            }
-            if (isAMEL) {
-              _add(cat, 'MEL', total);
-            }
-            if (isASES) {
-              _add(cat, 'SES', total);
-            }
-            if (isAMES) {
-              _add(cat, 'MES', total);
-            }
-          }
-        }
-
-        if (xc > 0) {
-          if (dual > 0) {
-            _add(cat, 'XC_Dual', math.min(xc, dual));
-          }
-          if (solo > 0) {
-            _add(cat, 'XC_Solo', math.min(xc, solo));
-          }
-          if (pic > 0) {
-            _add(cat, 'XC_PIC', math.min(xc, pic));
-          }
-          if (sic > 0) {
-            _add(cat, 'XC_SIC', math.min(xc, sic));
-          }
-        }
-
-        if (night > 0) {
-          if (dual > 0) {
-            _add(cat, 'Night_Dual', math.min(night, dual));
-          }
-          if (pic > 0) {
-            _add(cat, 'Night_PIC', math.min(night, pic));
-          }
-          if (sic > 0) {
-            _add(cat, 'Night_SIC', math.min(night, sic));
-          }
-        }
-
-        if (nightTols > 0) {
-          _add(cat, 'Night_TOL', nightTols);
-          if (pic > 0) {
-            _add(cat, 'Night_TOL_PIC', nightTols);
-          }
-          if (sic > 0) {
-            _add(cat, 'Night_TOL_SIC', nightTols);
-          }
-        }
-
-        if (isASEL) {
-          _classHours['Airplane - SEL PIC'] =
-              _classHours['Airplane - SEL PIC']! + pic;
-          _classHours['Airplane - SEL SIC'] =
-              _classHours['Airplane - SEL SIC']! + sic;
-          _classHours['Airplane - SEL Instruct Rcvd'] =
-              _classHours['Airplane - SEL Instruct Rcvd']! + dual;
-        } else if (isAMEL) {
-          _classHours['Airplane - MEL PIC'] =
-              _classHours['Airplane - MEL PIC']! + pic;
-          _classHours['Airplane - MEL SIC'] =
-              _classHours['Airplane - MEL SIC']! + sic;
-          _classHours['Airplane - MEL Instruct Rcvd'] =
-              _classHours['Airplane - MEL Instruct Rcvd']! + dual;
-        } else if (isASES) {
-          _classHours['Airplane - SES PIC'] =
-              _classHours['Airplane - SES PIC']! + pic;
-          _classHours['Airplane - SES SIC'] =
-              _classHours['Airplane - SES SIC']! + sic;
-          _classHours['Airplane - SES Instruct Rcvd'] =
-              _classHours['Airplane - SES Instruct Rcvd']! + dual;
-        } else if (isAMES) {
-          _classHours['Airplane - MES PIC'] =
-              _classHours['Airplane - MES PIC']! + pic;
-          _classHours['Airplane - MES SIC'] =
-              _classHours['Airplane - MES SIC']! + sic;
-          _classHours['Airplane - MES Instruct Rcvd'] =
-              _classHours['Airplane - MES Instruct Rcvd']! + dual;
-        }
-
-        if (acClass.contains('heli')) {
-          _classHours['Rotorcraft - HEL'] =
-              _classHours['Rotorcraft - HEL']! + total;
-        }
-        if (acClass.contains('gyro')) {
-          _classHours['Rotorcraft - GYRO'] =
-              _classHours['Rotorcraft - GYRO']! + total;
-        }
-        if (acClass.contains('balloon')) {
-          _classHours['LTA - Balloon'] = _classHours['LTA - Balloon']! + total;
-        }
-        if (acClass.contains('airship')) {
-          _classHours['LTA - Airship'] = _classHours['LTA - Airship']! + total;
-        }
-      } else {
-        final double simHours = sim > 0 ? sim : total;
-        if (simHours > 0) {
-          String simType = (f['simulatorType']?.toString() ?? '').toLowerCase();
-          String simCat = 'FFS (Simulator)';
-          if (simType.contains('atd') ||
-              simType.contains('batd') ||
-              simType.contains('aatd') ||
-              simType.contains('pcatd')) {
-            simCat = 'ATD';
-          } else if (simType.contains('ftd')) {
-            simCat = 'FTD';
-          }
-
-          _add(simCat, 'Total', simHours);
-          _add(simCat, 'Dual', dual > 0 ? dual : simHours);
-          _add(simCat, 'Inst', inst > 0 ? inst : simHours);
-
-          final bool isSimMulti = isAMEL ||
-              isAMES ||
-              simType.contains('multi') ||
-              acType.contains('multi');
-          final bool isSimSingle = isASEL ||
-              isASES ||
-              simType.contains('single') ||
-              acType.contains('single');
-
-          if (simCat == 'ATD') {
-            if (isSimMulti) {
-              _classHours['ATD ME'] = _classHours['ATD ME']! + simHours;
-            } else if (isSimSingle) {
-              _classHours['ATD SE'] = _classHours['ATD SE']! + simHours;
-            }
-          } else if (simCat == 'FTD') {
-            if (isSimMulti) {
-              _classHours['FTD ME'] = _classHours['FTD ME']! + simHours;
-            } else if (isSimSingle) {
-              _classHours['FTD SE'] = _classHours['FTD SE']! + simHours;
-            }
-          } else {
-            if (isSimMulti) {
-              _classHours['FFS ME'] = _classHours['FFS ME']! + simHours;
-            } else if (isSimSingle) {
-              _classHours['FFS SE'] = _classHours['FFS SE']! + simHours;
-            }
-          }
-        }
-      }
+    // Auto-pick the most relevant next rating based on total airplane hours
+    final totalAirplaneMin = computed.gridMin['Airplanes']?['Total'] ?? 0;
+    String defaultRating = 'ppl';
+    if (totalAirplaneMin >= 250 * 60) {
+      defaultRating = 'atp';
+    } else if (totalAirplaneMin >= 90 * 60) {
+      defaultRating = 'cpl';
+    } else if (totalAirplaneMin >= 40 * 60) {
+      defaultRating = 'ir';
     }
 
     if (!mounted) return;
     setState(() {
+      _summary = computed;
+      _selectedRatingId = defaultRating;
       _isLoading = false;
     });
   }
 
-  double _parse(dynamic val) => double.tryParse(val?.toString() ?? '0') ?? 0.0;
-
-  String _fmt(double val) {
-    if (val == 0) return '-';
-    if (val == val.toInt()) return val.toStringAsFixed(0);
-    return val.toStringAsFixed(1);
+  String _fmtMin(int minutes) {
+    if (minutes <= 0) return '-';
+    return FlightTime.formatTotalDecimal([minutes]);
   }
 
-  // --- PDF EXPORT WITH GRAYED OUT CELLS ---
+  String _fmtCount(int count) {
+    if (count <= 0) return '-';
+    return count.toString();
+  }
+
+  // --- PDF EXPORT WITH GRAYED OUT CELLS (EXACT INTEGER MINUTES) ---
   Future<void> _generatePdf() async {
     final pdf = pw.Document();
 
@@ -363,11 +101,11 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
       'Flights',
       'Aero\nTows',
       'Grnd\nLaunch',
-      'Pwr\nLaunch'
+      'Pwr\nLaunch',
     ];
 
     pw.Widget pdfCell(String cat, String colId, String text) {
-      bool valid = _isValid(cat, colId);
+      final valid = _isValid(cat, colId);
       return pw.Container(
         color: valid ? null : PdfColors.grey400,
         padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 2),
@@ -379,7 +117,7 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
     }
 
     pw.Widget pdfSplitCell(String cat, String colId, String pic, String sic) {
-      bool valid = _isValid(cat, colId);
+      final valid = _isValid(cat, colId);
       return pw.Container(
         color: valid ? null : PdfColors.grey400,
         padding: const pw.EdgeInsets.symmetric(vertical: 3, horizontal: 2),
@@ -393,6 +131,8 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
       );
     }
 
+    final classHours = _summary.classHoursMin;
+
     pdf.addPage(
       pw.Page(
         pageFormat: PdfPageFormat.letter.landscape,
@@ -402,7 +142,7 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
             crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
               pw.Text(
-                'IACRA / FAA Form 8710-1 Summary',
+                'IACRA / FAA Form 8710-1 Summary (Exact-Minute Totals)',
                 style: pw.TextStyle(
                   fontSize: 16,
                   fontWeight: pw.FontWeight.bold,
@@ -440,8 +180,9 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
                         )
                         .toList(),
                   ),
-                  ..._categories.map((cat) {
-                    final r = _grid[cat]!;
+                  ...RatingProgressEngine.categories.map((cat) {
+                    final m = _summary.gridMin[cat]!;
+                    final c = _summary.gridCounts[cat]!;
                     return pw.TableRow(
                       children: [
                         pw.Container(
@@ -458,53 +199,53 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
                             ),
                           ),
                         ),
-                        pdfCell(cat, 'Total', _fmt(r['Total']!)),
-                        pdfCell(cat, 'Dual', _fmt(r['Dual']!)),
-                        pdfCell(cat, 'Solo', _fmt(r['Solo']!)),
+                        pdfCell(cat, 'Total', _fmtMin(m['Total']!)),
+                        pdfCell(cat, 'Dual', _fmtMin(m['Dual']!)),
+                        pdfCell(cat, 'Solo', _fmtMin(m['Solo']!)),
                         pdfSplitCell(
                           cat,
                           'PIC_SIC',
-                          _fmt(r['PIC']!),
-                          _fmt(r['SIC']!),
+                          _fmtMin(m['PIC']!),
+                          _fmtMin(m['SIC']!),
                         ),
-                        pdfCell(cat, 'XC_Dual', _fmt(r['XC_Dual']!)),
-                        pdfCell(cat, 'XC_Solo', _fmt(r['XC_Solo']!)),
+                        pdfCell(cat, 'XC_Dual', _fmtMin(m['XC_Dual']!)),
+                        pdfCell(cat, 'XC_Solo', _fmtMin(m['XC_Solo']!)),
                         pdfSplitCell(
                           cat,
                           'XC_PIC_SIC',
-                          _fmt(r['XC_PIC']!),
-                          _fmt(r['XC_SIC']!),
+                          _fmtMin(m['XC_PIC']!),
+                          _fmtMin(m['XC_SIC']!),
                         ),
-                        pdfCell(cat, 'Inst', _fmt(r['Inst']!)),
-                        pdfCell(cat, 'Night_Dual', _fmt(r['Night_Dual']!)),
-                        pdfCell(cat, 'Night_TOL', _fmt(r['Night_TOL']!)),
+                        pdfCell(cat, 'Inst', _fmtMin(m['Inst']!)),
+                        pdfCell(cat, 'Night_Dual', _fmtMin(m['Night_Dual']!)),
+                        pdfCell(cat, 'Night_TOL', _fmtCount(c['Night_TOL']!)),
                         pdfSplitCell(
                           cat,
                           'Night_PIC_SIC',
-                          _fmt(r['Night_PIC']!),
-                          _fmt(r['Night_SIC']!),
+                          _fmtMin(m['Night_PIC']!),
+                          _fmtMin(m['Night_SIC']!),
                         ),
                         pdfSplitCell(
                           cat,
                           'Night_TOL_PIC_SIC',
-                          _fmt(r['Night_TOL_PIC']!),
-                          _fmt(r['Night_TOL_SIC']!),
+                          _fmtCount(c['Night_TOL_PIC']!),
+                          _fmtCount(c['Night_TOL_SIC']!),
                         ),
-                        pdfCell(cat, 'SEL', _fmt(r['SEL']!)),
-                        pdfCell(cat, 'MEL', _fmt(r['MEL']!)),
-                        pdfCell(cat, 'SES', _fmt(r['SES']!)),
-                        pdfCell(cat, 'MES', _fmt(r['MES']!)),
-                        pdfCell(cat, 'Flights', _fmt(r['Flights']!)),
-                        pdfCell(cat, 'Aero_Tows', _fmt(r['Aero_Tows']!)),
+                        pdfCell(cat, 'SEL', _fmtMin(m['SEL']!)),
+                        pdfCell(cat, 'MEL', _fmtMin(m['MEL']!)),
+                        pdfCell(cat, 'SES', _fmtMin(m['SES']!)),
+                        pdfCell(cat, 'MES', _fmtMin(m['MES']!)),
+                        pdfCell(cat, 'Flights', _fmtCount(c['Flights']!)),
+                        pdfCell(cat, 'Aero_Tows', _fmtCount(c['Aero_Tows']!)),
                         pdfCell(
                           cat,
                           'Ground_Launches',
-                          _fmt(r['Ground_Launches']!),
+                          _fmtCount(c['Ground_Launches']!),
                         ),
                         pdfCell(
                           cat,
                           'Powered_Launches',
-                          _fmt(r['Powered_Launches']!),
+                          _fmtCount(c['Powered_Launches']!),
                         ),
                       ],
                     );
@@ -527,17 +268,17 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
                   'Airplane - MEL',
                   'Airplane - MES',
                   'Rotorcraft / LTA',
-                  'Simulators'
+                  'Simulators',
                 ],
                 data: [
                   [
-                    'PIC: ${_fmt(_classHours['Airplane - SEL PIC']!)}\nSIC: ${_fmt(_classHours['Airplane - SEL SIC']!)}\nDual: ${_fmt(_classHours['Airplane - SEL Instruct Rcvd']!)}',
-                    'PIC: ${_fmt(_classHours['Airplane - SES PIC']!)}\nSIC: ${_fmt(_classHours['Airplane - SES SIC']!)}\nDual: ${_fmt(_classHours['Airplane - SES Instruct Rcvd']!)}',
-                    'PIC: ${_fmt(_classHours['Airplane - MEL PIC']!)}\nSIC: ${_fmt(_classHours['Airplane - MEL SIC']!)}\nDual: ${_fmt(_classHours['Airplane - MEL Instruct Rcvd']!)}',
-                    'PIC: ${_fmt(_classHours['Airplane - MES PIC']!)}\nSIC: ${_fmt(_classHours['Airplane - MES SIC']!)}\nDual: ${_fmt(_classHours['Airplane - MES Instruct Rcvd']!)}',
-                    'HEL: ${_fmt(_classHours['Rotorcraft - HEL']!)}\nGYRO: ${_fmt(_classHours['Rotorcraft - GYRO']!)}\n\nBalloon: ${_fmt(_classHours['LTA - Balloon']!)}\nAirship: ${_fmt(_classHours['LTA - Airship']!)}',
-                    'FFS ME: ${_fmt(_classHours['FFS ME']!)}\nFTD ME: ${_fmt(_classHours['FTD ME']!)}\nATD ME: ${_fmt(_classHours['ATD ME']!)}\n\nFFS SE: ${_fmt(_classHours['FFS SE']!)}\nFTD SE: ${_fmt(_classHours['FTD SE']!)}\nATD SE: ${_fmt(_classHours['ATD SE']!)}'
-                  ]
+                    'PIC: ${_fmtMin(classHours['Airplane - SEL PIC']!)}\nSIC: ${_fmtMin(classHours['Airplane - SEL SIC']!)}\nDual: ${_fmtMin(classHours['Airplane - SEL Instruct Rcvd']!)}',
+                    'PIC: ${_fmtMin(classHours['Airplane - SES PIC']!)}\nSIC: ${_fmtMin(classHours['Airplane - SES SIC']!)}\nDual: ${_fmtMin(classHours['Airplane - SES Instruct Rcvd']!)}',
+                    'PIC: ${_fmtMin(classHours['Airplane - MEL PIC']!)}\nSIC: ${_fmtMin(classHours['Airplane - MEL SIC']!)}\nDual: ${_fmtMin(classHours['Airplane - MEL Instruct Rcvd']!)}',
+                    'PIC: ${_fmtMin(classHours['Airplane - MES PIC']!)}\nSIC: ${_fmtMin(classHours['Airplane - MES SIC']!)}\nDual: ${_fmtMin(classHours['Airplane - MES Instruct Rcvd']!)}',
+                    'HEL: ${_fmtMin(classHours['Rotorcraft - HEL']!)}\nGYRO: ${_fmtMin(classHours['Rotorcraft - GYRO']!)}\n\nBalloon: ${_fmtMin(classHours['LTA - Balloon']!)}\nAirship: ${_fmtMin(classHours['LTA - Airship']!)}',
+                    'FFS ME: ${_fmtMin(classHours['FFS ME']!)}\nFTD ME: ${_fmtMin(classHours['FTD ME']!)}\nATD ME: ${_fmtMin(classHours['ATD ME']!)}\n\nFFS SE: ${_fmtMin(classHours['FFS SE']!)}\nFTD SE: ${_fmtMin(classHours['FTD SE']!)}\nATD SE: ${_fmtMin(classHours['ATD SE']!)}',
+                  ],
                 ],
                 headerStyle: pw.TextStyle(
                   fontSize: 8,
@@ -562,9 +303,150 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
     );
   }
 
-  // --- UI HELPER FOR CELLS ---
+  Widget _buildRatingProgressCard() {
+    final activeRating = _summary.ratings.firstWhere(
+      (r) => r.id == _selectedRatingId,
+      orElse: () => _summary.ratings.first,
+    );
+
+    return Card(
+      margin: const EdgeInsets.all(16),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: activeRating.isReady
+              ? Colors.green.withValues(alpha: 0.6)
+              : Colors.blueAccent.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Part 61 Rating Progress',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.blueAccent,
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: (activeRating.isReady
+                            ? Colors.green
+                            : Colors.blueAccent)
+                        .withValues(alpha: 0.2),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    activeRating.isReady
+                        ? 'MINIMUMS MET'
+                        : '${activeRating.metCount}/${activeRating.items.length} MET',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: activeRating.isReady
+                          ? Colors.green
+                          : Colors.blueAccent,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: _summary.ratings.map((r) {
+                  final selected = r.id == activeRating.id;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(r.shortLabel),
+                      selected: selected,
+                      selectedColor: Colors.blueAccent.withValues(alpha: 0.3),
+                      onSelected: (_) =>
+                          setState(() => _selectedRatingId = r.id),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              '${activeRating.title} • ${activeRating.farRef}',
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+            const SizedBox(height: 12),
+            ...activeRating.items.map((item) {
+              final barColor = item.isMet ? Colors.green : Colors.blueAccent;
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            item.label,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${item.loggedFormatted} / ${item.requiredFormatted} hrs',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: item.isMet ? Colors.green : Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: LinearProgressIndicator(
+                        value: item.progress,
+                        minHeight: 7,
+                        backgroundColor: Colors.white10,
+                        color: barColor,
+                      ),
+                    ),
+                    if (!item.isMet)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 3),
+                        child: Text(
+                          '${item.remainingFormatted} hrs remaining (${item.farRef})',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.grey,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
   DataCell _uiCell(String cat, String colId, String text) {
-    bool valid = _isValid(cat, colId);
+    final valid = _isValid(cat, colId);
     if (!valid) {
       return DataCell(
         Container(
@@ -585,10 +467,10 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
   DataCell _uiSplitCell(
     String cat,
     String colId,
-    String picKey,
-    String sicKey,
+    String p,
+    String s,
   ) {
-    bool valid = _isValid(cat, colId);
+    final valid = _isValid(cat, colId);
     if (!valid) {
       return DataCell(
         Container(
@@ -602,8 +484,6 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
       );
     }
 
-    String p = _fmt(_grid[cat]![picKey]!);
-    String s = _fmt(_grid[cat]![sicKey]!);
     if (p == '-' && s == '-') return const DataCell(Text('-'));
 
     return DataCell(
@@ -640,25 +520,29 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('FAA 8710-1 Summary'),
+        title: const Text('FAA 8710-1 & Ratings'),
         actions: [
           IconButton(
             icon: const Icon(Icons.picture_as_pdf, color: Colors.redAccent),
             tooltip: 'Export Exact Match PDF',
             onPressed: _generatePdf,
-          )
+          ),
         ],
       ),
       body: SingleChildScrollView(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _buildRatingProgressCard(),
             Container(
               padding: const EdgeInsets.all(16),
               color: Colors.blueAccent.withValues(alpha: 0.1),
               child: const Text(
-                "Aeronautical Experience Grid - Exact match for IACRA",
-                style: TextStyle(color: Colors.white70),
+                'Aeronautical Experience Grid • Exact-Minute IACRA Match',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
 
@@ -832,8 +716,9 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
                     numeric: true,
                   ),
                 ],
-                rows: _categories.map((cat) {
-                  final r = _grid[cat]!;
+                rows: RatingProgressEngine.categories.map((cat) {
+                  final m = _summary.gridMin[cat]!;
+                  final c = _summary.gridCounts[cat]!;
                   return DataRow(
                     cells: [
                       DataCell(
@@ -842,43 +727,53 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                       ),
-                      _uiCell(cat, 'Total', _fmt(r['Total']!)),
-                      _uiCell(cat, 'Dual', _fmt(r['Dual']!)),
-                      _uiCell(cat, 'Solo', _fmt(r['Solo']!)),
-                      _uiSplitCell(cat, 'PIC_SIC', 'PIC', 'SIC'),
-                      _uiCell(cat, 'XC_Dual', _fmt(r['XC_Dual']!)),
-                      _uiCell(cat, 'XC_Solo', _fmt(r['XC_Solo']!)),
-                      _uiSplitCell(cat, 'XC_PIC_SIC', 'XC_PIC', 'XC_SIC'),
-                      _uiCell(cat, 'Inst', _fmt(r['Inst']!)),
-                      _uiCell(cat, 'Night_Dual', _fmt(r['Night_Dual']!)),
-                      _uiCell(cat, 'Night_TOL', _fmt(r['Night_TOL']!)),
+                      _uiCell(cat, 'Total', _fmtMin(m['Total']!)),
+                      _uiCell(cat, 'Dual', _fmtMin(m['Dual']!)),
+                      _uiCell(cat, 'Solo', _fmtMin(m['Solo']!)),
+                      _uiSplitCell(
+                        cat,
+                        'PIC_SIC',
+                        _fmtMin(m['PIC']!),
+                        _fmtMin(m['SIC']!),
+                      ),
+                      _uiCell(cat, 'XC_Dual', _fmtMin(m['XC_Dual']!)),
+                      _uiCell(cat, 'XC_Solo', _fmtMin(m['XC_Solo']!)),
+                      _uiSplitCell(
+                        cat,
+                        'XC_PIC_SIC',
+                        _fmtMin(m['XC_PIC']!),
+                        _fmtMin(m['XC_SIC']!),
+                      ),
+                      _uiCell(cat, 'Inst', _fmtMin(m['Inst']!)),
+                      _uiCell(cat, 'Night_Dual', _fmtMin(m['Night_Dual']!)),
+                      _uiCell(cat, 'Night_TOL', _fmtCount(c['Night_TOL']!)),
                       _uiSplitCell(
                         cat,
                         'Night_PIC_SIC',
-                        'Night_PIC',
-                        'Night_SIC',
+                        _fmtMin(m['Night_PIC']!),
+                        _fmtMin(m['Night_SIC']!),
                       ),
                       _uiSplitCell(
                         cat,
                         'Night_TOL_PIC_SIC',
-                        'Night_TOL_PIC',
-                        'Night_TOL_SIC',
+                        _fmtCount(c['Night_TOL_PIC']!),
+                        _fmtCount(c['Night_TOL_SIC']!),
                       ),
-                      _uiCell(cat, 'SEL', _fmt(r['SEL']!)),
-                      _uiCell(cat, 'MEL', _fmt(r['MEL']!)),
-                      _uiCell(cat, 'SES', _fmt(r['SES']!)),
-                      _uiCell(cat, 'MES', _fmt(r['MES']!)),
-                      _uiCell(cat, 'Flights', _fmt(r['Flights']!)),
-                      _uiCell(cat, 'Aero_Tows', _fmt(r['Aero_Tows']!)),
+                      _uiCell(cat, 'SEL', _fmtMin(m['SEL']!)),
+                      _uiCell(cat, 'MEL', _fmtMin(m['MEL']!)),
+                      _uiCell(cat, 'SES', _fmtMin(m['SES']!)),
+                      _uiCell(cat, 'MES', _fmtMin(m['MES']!)),
+                      _uiCell(cat, 'Flights', _fmtCount(c['Flights']!)),
+                      _uiCell(cat, 'Aero_Tows', _fmtCount(c['Aero_Tows']!)),
                       _uiCell(
                         cat,
                         'Ground_Launches',
-                        _fmt(r['Ground_Launches']!),
+                        _fmtCount(c['Ground_Launches']!),
                       ),
                       _uiCell(
                         cat,
                         'Powered_Launches',
-                        _fmt(r['Powered_Launches']!),
+                        _fmtCount(c['Powered_Launches']!),
                       ),
                     ],
                   );
@@ -891,7 +786,7 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
               padding: const EdgeInsets.all(16),
               color: Colors.orangeAccent.withValues(alpha: 0.1),
               child: const Text(
-                "Class Hours Breakdown (CFR 61.159)",
+                'Class Hours Breakdown (CFR 61.159)',
                 style: TextStyle(
                   color: Colors.white70,
                   fontWeight: FontWeight.bold,
@@ -904,11 +799,12 @@ class _Faa8710ScreenState extends State<Faa8710Screen> {
               child: Wrap(
                 spacing: 16,
                 runSpacing: 16,
-                children:
-                    _classHours.entries.where((e) => e.value > 0).map((e) {
+                children: _summary.classHoursMin.entries
+                    .where((e) => e.value > 0)
+                    .map((e) {
                   return Chip(
                     label: Text(
-                      '${e.key}: ${_fmt(e.value)}',
+                      '${e.key}: ${_fmtMin(e.value)}',
                       style: const TextStyle(fontWeight: FontWeight.bold),
                     ),
                     backgroundColor: Colors.white10,
