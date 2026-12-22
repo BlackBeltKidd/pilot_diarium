@@ -1006,6 +1006,59 @@ class DatabaseHelper {
     );
   }
 
+  Future<void> ensureFlightTracksTableExists() async {
+    final db = await instance.database;
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS flight_tracks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        flightId INTEGER NOT NULL UNIQUE,
+        sourceFormat TEXT NOT NULL,
+        fileName TEXT,
+        pointCount INTEGER NOT NULL DEFAULT 0,
+        distanceNm REAL NOT NULL DEFAULT 0.0,
+        maxAltitudeFt REAL NOT NULL DEFAULT 0.0,
+        maxSpeedKt REAL NOT NULL DEFAULT 0.0,
+        durationMin INTEGER NOT NULL DEFAULT 0,
+        warningNote TEXT,
+        pointsJson TEXT NOT NULL,
+        importedAtUtc TEXT NOT NULL,
+        FOREIGN KEY (flightId) REFERENCES flights (id) ON DELETE CASCADE
+      )
+    ''');
+  }
+
+  Future<int> saveFlightTrack(Map<String, dynamic> trackData) async {
+    await ensureFlightTracksTableExists();
+    final db = await instance.database;
+    return await db.insert(
+      'flight_tracks',
+      trackData,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<Map<String, dynamic>?> getFlightTrack(int flightId) async {
+    await ensureFlightTracksTableExists();
+    final db = await instance.database;
+    final rows = await db.query(
+      'flight_tracks',
+      where: 'flightId = ?',
+      whereArgs: [flightId],
+      limit: 1,
+    );
+    return rows.isNotEmpty ? rows.first : null;
+  }
+
+  Future<int> deleteFlightTrack(int flightId) async {
+    await ensureFlightTracksTableExists();
+    final db = await instance.database;
+    return await db.delete(
+      'flight_tracks',
+      where: 'flightId = ?',
+      whereArgs: [flightId],
+    );
+  }
+
   Future<void> closeDB() async {
     final db = await instance.database;
     await db.close();

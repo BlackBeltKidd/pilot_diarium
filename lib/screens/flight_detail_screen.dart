@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import '../core/flight_time.dart';
 import '../database/database_helper.dart';
+import '../importers/track_log_parser.dart';
 import 'add_flight_screen.dart';
+import 'track_replay_screen.dart';
 
 typedef FlightRow = Map<String, dynamic>;
 typedef SnapshotList = List<FlightRow>;
@@ -19,8 +22,10 @@ class FlightDetailScreen extends StatefulWidget {
 
 class _FlightDetailScreenState extends State<FlightDetailScreen> {
   SnapshotList _weatherSnapshots = [];
+  FlightRow? _trackRow;
   late TextEditingController _diaryController;
   bool _savingDiary = false;
+  bool _importingTrack = false;
 
   @override
   void initState() {
@@ -28,7 +33,7 @@ class _FlightDetailScreenState extends State<FlightDetailScreen> {
     _diaryController = TextEditingController(
       text: widget.flight['diaryReflection']?.toString() ?? '',
     );
-    _loadWeatherSnapshots();
+    _loadExtras();
   }
 
   @override
@@ -37,13 +42,122 @@ class _FlightDetailScreenState extends State<FlightDetailScreen> {
     super.dispose();
   }
 
-  Future<void> _loadWeatherSnapshots() async {
+  Future<void> _loadExtras() async {
     final flightId = int.tryParse(widget.flight['id']?.toString() ?? '');
     if (flightId == null) return;
     final snaps =
         await DatabaseHelper.instance.getWeatherSnapshotsForFlight(flightId);
+    final track = await DatabaseHelper.instance.getFlightTrack(flightId);
     if (!mounted) return;
-    setState(() => _weatherSnapshots = snaps);
+    setState(() {
+      _weatherSnapshots = snaps;
+      _trackRow = track;
+    });
+  }
+
+  Future<void> _importAndAttachTrack() async {
+    final flightId = int.tryParse(widget.flight['id']?.toString() ?? '');
+    if (flightId == null || _importingTrack) return;
+
+    setState(() => _importingTrack = true);
+    try {
+      final PlatformFile? picked = await FilePicker.pickFile(
+        type: FileType.any,
+      );
+      if (picked == null || picked.path == null) return;
+
+      final rawText = await File(picked.path!).readAsString();
+      final parsed = TrackLogParser.parse(rawText, fileName: picked.name);
+
+      if (parsed.points.length < 2) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'No valid GPS track points found. Supported: G1000 CSV, ForeFlight CSV, GPX, KML.',
+            ),
+            backgroundColor: Colors.orange,
+          ),
+        );
+        return;
+      }
+
+      final record = <String, dynamic>{
+        'flightId': flightId,
+        'sourceFormat': parsed.format.label,
+        'fileName': picked.name,
+        'pointCount': parsed.points.length,
+        'distanceNm': parsed.totalDistanceNm,
+        'maxAltitudeFt': parsed.maxAltitudeFt,
+        'maxSpeedKt': parsed.maxGroundSpeedKt,
+        'durationMin': parsed.durationMin,
+        'warningNote': parsed.warningNote,
+        'pointsJson': parsed.encodePointsJson(maxPoints: 500),
+        'importedAtUtc': DateTime.now().toUtc().toIso8601String(),
+      };
+
+      await DatabaseHelper.instance.saveFlightTrack(record);
+      await _loadExtras();
+
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Attached ${parsed.format.label} (${parsed.points.length} pts, ${parsed.totalDistanceNm.toStringAsFixed(1)} NM).',
+          ),
+          backgroundColor: Colors.green,
+        ),
+      );
+      _openTrackReplay();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Failed to import track: $e'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _importingTrack = false);
+    }
+  }
+
+  void _openTrackReplay() {
+    final row = _trackRow;
+    if (row == null) return;
+
+    final dep = widget.flight['departure']?.toString().trim() ?? '';
+    final arr = widget.flight['arrival']?.toString().trim() ?? '';
+    final points = ParsedFlightTrack.decodePointsJson(
+      row['pointsJson']?.toString() ?? '[]',
+    );
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => TrackReplayScreen(
+          title: '$dep ➔ $arr',
+          sourceFormat: row['sourceFormat']?.toString() ?? 'Flight Track',
+          distanceNm: (row['distanceNm'] as num?)?.toDouble() ?? 0.0,
+          maxAltitudeFt: (row['maxAltitudeFt'] as num?)?.toDouble() ?? 0.0,
+          maxSpeedKt: (row['maxSpeedKt'] as num?)?.toDouble() ?? 0.0,
+          durationMin: (row['durationMin'] as num?)?.toInt() ?? 0,
+          warningNote: row['warningNote']?.toString(),
+          points: points,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _removeAttachedTrack() async {
+    final flightId = int.tryParse(widget.flight['id']?.toString() ?? '');
+    if (flightId == null) return;
+    await DatabaseHelper.instance.deleteFlightTrack(flightId);
+    if (!mounted) return;
+    setState(() => _trackRow = null);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Flight track removed.')),
+    );
   }
 
   Future<void> _saveDiaryNote() async {
@@ -325,6 +439,98 @@ class _FlightDetailScreenState extends State<FlightDetailScreen> {
                       ),
                   ],
                 ),
+              ),
+            ),
+            buildSectionTitle('Flight Track & Replay'),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12.0),
+                child: _trackRow == null
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'Attach a Garmin G1000/G3X CSV, ForeFlight CSV, GPX, or KML file to replay your route and altitude profile offline.',
+                            style: TextStyle(fontSize: 12, color: Colors.grey),
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton.icon(
+                            onPressed:
+                                _importingTrack ? null : _importAndAttachTrack,
+                            icon: _importingTrack
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.route),
+                            label: const Text(
+                              'Import Track Log (G1000 / GPX / KML)',
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.alt_route,
+                                color: Colors.cyanAccent,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  "${_trackRow!['sourceFormat']} • ${((_trackRow!['distanceNm'] as num?) ?? 0).toStringAsFixed(1)} NM • Max ${((_trackRow!['maxAltitudeFt'] as num?) ?? 0).round()} ft",
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            children: [
+                              Expanded(
+                                flex: 2,
+                                child: ElevatedButton.icon(
+                                  onPressed: _openTrackReplay,
+                                  icon: const Icon(Icons.play_arrow),
+                                  label: const Text('Replay Track'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.blueAccent,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              IconButton(
+                                tooltip: 'Replace Track',
+                                icon: const Icon(
+                                  Icons.upload_file,
+                                  color: Colors.white70,
+                                ),
+                                onPressed: _importingTrack
+                                    ? null
+                                    : _importAndAttachTrack,
+                              ),
+                              IconButton(
+                                tooltip: 'Remove Track',
+                                icon: const Icon(
+                                  Icons.delete_outline,
+                                  color: Colors.redAccent,
+                                ),
+                                onPressed: _removeAttachedTrack,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
               ),
             ),
             buildSectionTitle('Experience'),
